@@ -369,3 +369,70 @@ func TestReport(t *testing.T) {
 		t.Fatal("overflow accepted")
 	}
 }
+
+func (e *expensesFake) Delete(_ context.Context, id int64) error {
+	if e.err != nil {
+		return e.err
+	}
+	for i, v := range e.data {
+		if int64(v.ID) == id {
+			e.data = append(e.data[:i], e.data[i+1:]...)
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+func TestDeleteOnlyRequestedExpense(t *testing.T) {
+	s, _, repo, _ := setup()
+	repo.data = []domain.Transaction{{ID: 16, Amount: 400000}, {ID: 17, Amount: 5000}}
+	ctx := context.Background()
+	if err := s.DeleteTransaction(ctx, 16); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.data) != 1 || repo.data[0].ID != 17 {
+		t.Fatal(repo.data)
+	}
+	if !errors.Is(s.DeleteTransaction(ctx, 16), domain.ErrNotFound) {
+		t.Fatal("missing record")
+	}
+	var invalid *domain.ValidationError
+	if !errors.As(s.DeleteTransaction(ctx, 0), &invalid) {
+		t.Fatal("invalid id")
+	}
+}
+
+func (b *budgetsFake) DeleteBudget(_ context.Context, expected domain.Budget) error {
+	category := expected.Category
+	if b.err != nil {
+		return b.err
+	}
+	if _, ok := b.data[category]; !ok {
+		return domain.ErrNotFound
+	}
+	if b.data[category].Limit != expected.Limit {
+		return domain.ErrBudgetChanged
+	}
+	delete(b.data, category)
+	return nil
+}
+
+func TestDeleteBudgetChecksExpectedLimit(t *testing.T) {
+	s, budgets, _, _ := setup()
+	for _, tc := range []struct {
+		name     string
+		expected int
+		want     error
+	}{
+		{"changed", 123, domain.ErrBudgetChanged}, {"current", 4500, nil}, {"already deleted", 4500, domain.ErrNotFound},
+	} {
+		if tc.name == "changed" {
+			budgets.data["Еда"] = domain.Budget{Category: "Еда", Limit: 4500}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			err := s.DeleteBudget(context.Background(), domain.Budget{Category: "Еда", Limit: tc.expected})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err=%v, want %v", err, tc.want)
+			}
+		})
+	}
+}

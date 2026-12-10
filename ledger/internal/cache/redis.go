@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
+
+	"example.com/finance-services/common/session"
 
 	"example.com/finance-services/ledger/internal/domain"
 	"github.com/redis/go-redis/v9"
@@ -20,15 +23,15 @@ func New(client *redis.Client) *Reports {
 
 var _ domain.ReportCache = (*Reports)(nil)
 
-func key(from, to string) string {
-	return "report:summary:" + from + ":" + to
+func key(ctx context.Context, from, to string) string {
+	return fmt.Sprintf("report:v2:%d:%d:%s:%s", session.OwnerID(ctx), domain.ReportVersion(ctx), from, to)
 }
 
 func (c *Reports) Get(
 	ctx context.Context,
 	from, to string,
 ) (domain.ReportSummary, bool, error) {
-	data, err := c.client.Get(ctx, key(from, to)).Bytes()
+	data, err := c.client.Get(ctx, key(ctx, from, to)).Bytes()
 
 	if errors.Is(err, redis.Nil) {
 		return domain.ReportSummary{}, false, nil
@@ -65,7 +68,7 @@ func (c *Reports) Set(
 
 	return c.client.Set(
 		ctx,
-		key(result.From, result.To),
+		key(ctx, result.From, result.To),
 		data,
 		ttl,
 	).Err()

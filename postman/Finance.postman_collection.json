@@ -1,0 +1,181 @@
+{
+  "info": {
+    "name": "Личные траты · итоговый проект",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]
+  },
+  "variable": [
+    {"key": "baseUrl", "value": "http://localhost:8088"},
+    {"key": "token", "value": ""}
+  ],
+  "item": [
+    {
+      "name": "01 · Без токена",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/transactions", "auth": {"type": "noauth"}},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 401', () => pm.response.to.have.status(401));"]}}]
+    },
+    {
+      "name": "02 · Регистрация",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/auth/register",
+        "auth": {"type": "noauth"},
+        "body": {"mode": "raw", "raw": "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [
+        {"listen": "prerequest", "script": {"type": "text/javascript", "exec": [
+          "const id = pm.variables.replaceIn('{{$guid}}');",
+          "pm.collectionVariables.set('email', 'pm-' + id + '@example.test');",
+          "pm.collectionVariables.set('password', id + 'Pm!');"
+        ]}},
+        {"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 201', () => pm.response.to.have.status(201));"]}}
+      ]
+    },
+    {
+      "name": "03 · Вход",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/auth/login",
+        "auth": {"type": "noauth"},
+        "body": {"mode": "raw", "raw": "{\"email\":\"{{email}}\",\"password\":\"{{password}}\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.collectionVariables.set('token', pm.response.json().access_token);"
+      ]}}]
+    },
+    {
+      "name": "04 · Бюджет 1000 ₽",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/budgets",
+        "body": {"mode": "raw", "raw": "{\"category\":\"Еда\",\"limit\":100000}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 201', () => pm.response.to.have.status(201));"]}}]
+    },
+    {
+      "name": "05 · Список бюджетов",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/budgets"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Ровно один бюджет', () => pm.expect(pm.response.json()).to.have.lengthOf(1));"
+      ]}}]
+    },
+    {
+      "name": "06 · Обед 250 ₽",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/transactions",
+        "body": {"mode": "raw", "raw": "{\"date\":\"2026-12-01\",\"category\":\"Еда\",\"amount\":25000,\"description\":\"Обед\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 201', () => pm.response.to.have.status(201));"]}}]
+    },
+    {
+      "name": "07 · Превышение на 1 копейку",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/transactions",
+        "body": {"mode": "raw", "raw": "{\"date\":\"2026-12-01\",\"category\":\"Еда\",\"amount\":75001,\"description\":\"Обед\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 409', () => pm.response.to.have.status(409));"]}}]
+    },
+    {
+      "name": "08 · Нулевая сумма",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/transactions",
+        "body": {"mode": "raw", "raw": "{\"date\":\"2026-12-01\",\"category\":\"Еда\",\"amount\":0,\"description\":\"Обед\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": ["pm.test('HTTP 400', () => pm.response.to.have.status(400));"]}}]
+    },
+    {
+      "name": "09 · CSV с ошибкой строки",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "text/csv"}],
+        "url": "{{baseUrl}}/api/transactions/import.csv",
+        "body": {"mode": "raw", "raw": "date,category,description,amount_kopecks\n2026-12-02,Еда,Завтрак,12550\n2026-12-02,Еда,Неверная сумма,NaN\n", "options": {"raw": {"language": "text"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Индекс ошибки и счётчики', () => { const r = pm.response.json(); pm.expect([r.accepted, r.rejected, r.errors[0].index]).to.eql([1, 1, 1]); });"
+      ]}}]
+    },
+    {
+      "name": "10 · Bulk транспорта",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/api/transactions/bulk?workers=2",
+        "body": {"mode": "raw", "raw": "[{\"date\":\"2026-12-01\",\"category\":\"Транспорт\",\"amount\":7500,\"description\":\"Обед\"},{\"date\":\"2026-12-01\",\"category\":\"Еда\",\"amount\":-1,\"description\":\"Обед\"}]", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Одна запись сохранена', () => pm.expect(pm.response.json().accepted).to.equal(1));"
+      ]}}]
+    },
+    {
+      "name": "11 · Список расходов",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/transactions"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Три строки', () => pm.expect(pm.response.json()).to.have.lengthOf(3));"
+      ]}}]
+    },
+    {
+      "name": "12 · Отчёт",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/reports/summary?from=2026-12-01&to=2026-12-31"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('450,50 ₽ и 37,55%', () => { const r = pm.response.json(); pm.expect(r.total).to.equal(45050); pm.expect(r.items.find(x => x.category === 'Еда').budget_percent).to.equal(37.55); });"
+      ]}}]
+    },
+    {
+      "name": "13 · Повторный отчёт",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/reports/summary?from=2026-12-01&to=2026-12-31"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('450,50 ₽ и 37,55%', () => { const r = pm.response.json(); pm.expect(r.total).to.equal(45050); pm.expect(r.items.find(x => x.category === 'Еда').budget_percent).to.equal(37.55); });"
+      ]}}]
+    },
+    {
+      "name": "14 · Экспорт",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/transactions/export.csv"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Заголовок и строки CSV', () => { const s = pm.response.text(); pm.expect(s).to.include('Дата;Категория;Описание;Сумма, ₽'); pm.expect(s.trim().split('\\n')).to.have.lengthOf(4); });"
+      ]}}]
+    },
+    {
+      "name": "15 · Второй пользователь",
+      "request": {
+        "method": "POST",
+        "header": [{"key": "Content-Type", "value": "application/json"}],
+        "url": "{{baseUrl}}/auth/register",
+        "auth": {"type": "noauth"},
+        "body": {"mode": "raw", "raw": "{\"email\":\"second-{{email}}\",\"password\":\"{{password}}\"}", "options": {"raw": {"language": "json"}}}
+      },
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 201', () => pm.response.to.have.status(201));",
+        "pm.collectionVariables.set('token', pm.response.json().access_token);"
+      ]}}]
+    },
+    {
+      "name": "16 · Изоляция",
+      "request": {"method": "GET", "header": [], "url": "{{baseUrl}}/api/transactions"},
+      "event": [{"listen": "test", "script": {"type": "text/javascript", "exec": [
+        "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+        "pm.test('Личных трат нет', () => pm.expect(pm.response.json()).to.eql([]));"
+      ]}}]
+    }
+  ]
+}

@@ -1,150 +1,254 @@
-# Finance Services — ДЗ 12Б
+# Система аналитики личных трат
 
-Gateway принимает HTTP/JSON-запросы и вызывает Ledger по gRPC.
-Ledger проверяет бюджеты, записывает расходы в PostgreSQL и кэширует отчёты
-в Redis на 30 секунд. В HTTP и gRPC денежные поля передаются в целых копейках.
+Автор — Шамиль Ганиев.
 
-## Подготовка
+Приложение позволяет задавать бюджеты по категориям, записывать расходы, импортировать и экспортировать CSV и формировать отчёты за период. Основной пользовательский интерфейс — Google Таблицы. Для работы с HTTP API также доступны Swagger UI и коллекция Postman.
 
-Команды выполняются в Linux или в терминале Ubuntu WSL из корня проекта.
-Нужны Docker Compose v2 с поддержкой `--wait`, GNU Make, 64-битный Go и Goose.
-Для генерации gRPC-кода также нужен protoc.
+[Демонстрационная Google Таблица](https://docs.google.com/spreadsheets/d/19cWCn4gCI21kRuVotf6UfrPEdAwJLShpfnllRVgMImM/edit)
 
-```bash
-sudo apt update
-sudo apt install -y make protobuf-compiler
+[Спецификация OpenAPI](docs/openapi.yaml) · [Инструкция для Google Таблиц](sheets/INSTALL.md) · [Проверка Redis](docs/REDIS.md) · [Сценарии демонстрации](docs/DEMO.md) · [Удаление и сброс отчёта](docs/REPORT-RESET.md)
 
-export PATH="$(go env GOPATH)/bin:$PATH"
+## Компоненты
 
-go install -tags='no_clickhouse no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
-go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
-```
-
-Для установки protoc-gen-go-grpc v1.6.2 нужен Go 1.25 или новее.
-При GOTOOLCHAIN=auto Go может загрузить подходящую версию автоматически.
-В новом терминале каталог `$(go env GOPATH)/bin` также должен входить в PATH.
-
-## Генерация, сборка и тестирование
-
-```bash
-make proto
-go -C ledger mod tidy
-go -C gateway mod tidy
-make build
-make test
-```
-
-Исходный контракт находится в `proto/ledger/v1/ledger.proto`.
-Команда `make proto` генерирует пакеты для обоих модулей.
-Бинарные файлы после `make build` находятся в `bin/`.
-
-## Запуск
-
-```bash
-cp -n .env.example .env
-make migrate-up
-make compose-up
-docker compose ps
-
-curl -i http://localhost:8080/ping
-curl -i http://localhost:8080/ready
-curl -i http://localhost:8080/api/transactions
-```
-
-`make compose-up` также самостоятельно выполняет `migrate-up`.
-Goose учитывает уже применённые миграции.
-
-## Настройки
-
-| Переменная | Стандартное значение и назначение |
+| Компонент | Назначение |
 |---|---|
-| GATEWAY_PORT | 8080, HTTP-порт Gateway |
-| LEDGER_PORT | 50051, внутренний gRPC-порт Ledger |
-| LEDGER_ADDR | ledger:50051 в Compose, localhost:50051 при локальном запуске |
-| DATABASE_URL | Строка подключения Goose к PostgreSQL с хоста |
-| LEDGER_DATABASE_URL | Необязательная строка подключения контейнера Ledger к отдельной БД |
-| DB_HOST_PORT | 15432, порт PostgreSQL на хосте |
-| POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB | postgres / postgres / cashapp в учебном примере |
-| REDIS_HOST_PORT | 6379, порт Redis на хосте |
-| REDIS_DB | 0, номер логической базы Redis |
-| REQUEST_TIMEOUT | 2s, время на обработку HTTP-запроса и связанного RPC |
+| Gateway | HTTP API, проверка JWT, вызовы Auth и Ledger по gRPC |
+| Auth | Регистрация, проверка пароля, выдача JWT |
+| Ledger | Учёт расходов, контроль бюджетов, отчёты, импорт и экспорт |
+| PostgreSQL | Хранение пользователей, бюджетов и расходов |
+| Redis | Кеш отчётов на 30 секунд и списков бюджетов на 20 секунд |
+| Google Таблицы | Ввод данных, отправка через Apps Script, просмотр отчёта |
 
-Контейнер Ledger обращается к PostgreSQL по адресу db:5432, к Redis по адресу
-redis:6379. При смене учётных данных или порта на хосте обновите DATABASE_URL
-для Goose. Проверка соединения Gateway с Ledger на старте занимает до 15 секунд.
-Внутренний предел операции Ledger — 5 секунд. HTTP-таймауты чтения и записи —
-по 10 секунд.
+## Локальный запуск
 
-## Проверка HTTP
+Требуются Docker Desktop с интеграцией WSL, Docker Compose v2 с поддержкой `--wait`, GNU Make и Python 3. Команды выполняются из корня проекта.
 
-Каждый запуск примера использует отдельную категорию.
+Для нового стенда подготовьте `.env`:
 
 ```bash
-base=http://localhost:8080
-category="hw12-$(date +%s)"
-day=2026-11-30
+make init
+```
 
-post() {
-  curl -sS -i -H 'Content-Type: application/json' --data-binary "$2" "$base$1"
+Если приложение уже работает со старым томом PostgreSQL, сохраните его `.env` и пароль базы. При обычном обновлении кода и CSV повторная инициализация не требуется.
+
+```bash
+docker compose config --quiet
+docker compose up -d --build --wait gateway
+docker compose ps -a
+
+base="http://$(docker compose port gateway 8080)"
+curl --noproxy '*' -fsS "$base/ping"
+echo
+curl --noproxy '*' -fsS "$base/ready"
+echo
+
+docker compose exec -T redis redis-cli PING
+docker compose run --rm migrate status
+```
+
+Ожидаемые ответы — `pong`, `ready` и `PONG`. Goose работает как одноразовый контейнер. После успешного применения миграций контейнер `migrate` завершается с кодом 0.
+
+## Конфигурация
+
+| Переменная | Назначение |
+|---|---|
+| `GATEWAY_HOST_PORT` | Локальный порт Gateway, по умолчанию 8088 |
+| `JWT_SECRET` | Секрет подписи JWT, не менее 32 байт |
+| `JWT_TTL` | Срок жизни токена, по умолчанию `1h` |
+| `POSTGRES_USER`, `POSTGRES_DB`, `POSTGRES_PASSWORD` | Параметры PostgreSQL |
+| `DATABASE_URL`, `GOOSE_DBSTRING` | Подключение приложений и мигратора к БД |
+| `LEDGER_ADDR`, `AUTH_ADDR` | Внутренние gRPC-адреса сервисов |
+| `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD` | Адрес Redis, номер базы и необязательный пароль |
+| `REQUEST_TIMEOUT` | Дедлайн запроса Gateway |
+
+Рабочий `.env` с паролями и секретом JWT не публикуется. В репозитории используется `.env.example`.
+
+## HTTP API
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| GET | `/ping` | Доступность Gateway |
+| GET | `/ready` | Готовность зависимостей |
+| POST | `/auth/register` | Регистрация |
+| POST | `/auth/login` | Получение JWT |
+| GET | `/api/budgets` | Список бюджетов пользователя |
+| POST | `/api/budgets` | Установка или обновление лимита |
+| DELETE | `/api/budgets?category=…&expected_limit=…` | Удаление своего бюджета с проверкой текущего лимита в копейках |
+| GET | `/api/transactions` | Список расходов |
+| POST | `/api/transactions` | Добавление расхода |
+| DELETE | `/api/transactions/{id}` | Удаление своей записи |
+| GET | `/api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` | Сводный отчёт за период |
+| POST | `/api/transactions/bulk?workers=4` | Пакетное добавление расходов |
+| POST | `/api/transactions/import.csv` | Импорт файла |
+| GET | `/api/transactions/export.csv` | CSV для русского Excel |
+| GET | `/api/transactions/export.csv?format=api` | Технический CSV |
+
+Для всех путей `/api/` нужен заголовок `Authorization: Bearer <JWT>`. Регистрация, вход, `/ping` и `/ready` доступны без токена.
+
+## Пример вызова API из WSL
+
+```bash
+base="http://$(docker compose port gateway 8080)"
+email="demo-$(date +%s)@example.test"
+password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+credentials=$(printf '{"email":"%s","password":"%s"}' "$email" "$password")
+
+curl -fsS -H 'Content-Type: application/json' \
+  --data "$credentials" "$base/auth/register" >/dev/null
+
+token=$(curl -fsS -H 'Content-Type: application/json' \
+  --data "$credentials" "$base/auth/login" |
+  python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+
+api() {
+  curl -fsS -H "Authorization: Bearer $token" "$@"
 }
 
-post /api/budgets "{\"category\":\"$category\",\"limit\":50000}"
-curl -sS -i "$base/api/budgets"
+api -H 'Content-Type: application/json' \
+  -d '{"category":"Еда","limit":100000}' \
+  "$base/api/budgets"
 
-post /api/transactions "{\"category\":\"$category\",\"amount\":12500,\"date\":\"$day\"}"
-curl -sS -i "$base/api/transactions"
+api "$base/api/budgets"
 
-post /api/transactions "{\"category\":\"$category\",\"amount\":50001,\"date\":\"$day\"}"
-post /api/transactions "{\"category\":\"$category\",\"amount\":0,\"date\":\"$day\"}"
+api -H 'Content-Type: application/json' \
+  -d '{"category":"Еда","amount":25000,"description":"Обед","date":"2026-12-01"}' \
+  "$base/api/transactions"
 
-post '/api/transactions/bulk?workers=2' "[{\"category\":\"$category\",\"amount\":1500,\"date\":\"$day\"},{\"category\":\"$category\",\"amount\":50001,\"date\":\"$day\"}]"
+api "$base/api/transactions"
 
-curl -sS -i "$base/api/reports/summary?from=$day&to=$day"
+api -H 'Content-Type: text/csv' \
+  --data-binary @examples/import-excel.csv \
+  "$base/api/transactions/import.csv"
+
+api "$base/api/reports/summary?from=2026-12-01&to=2026-12-31"
+api "$base/api/transactions/export.csv" -o transactions-excel.csv
+api "$base/api/transactions/export.csv?format=api" -o transactions-api.csv
 ```
 
-Создание бюджета и первой транзакции возвращает 201. Превышение лимита
-возвращает 409, нулевая сумма — 400. В пакете принимается один расход,
-второй отклоняется с индексом 1. Сумма расходов новой категории после
-расчёта отчёта — 14000 копеек. При повторном запросе за тот же период
-предыдущий отчёт может оставаться в кэше до 30 секунд.
+В этом примере новый пользователь добавляет обед на 250 ₽ и импортирует четыре расхода на 131 ₽. После одного запуска общий расход равен 381 ₽. При бюджете 1000 ₽ это 38,10%.
 
-## Диагностика
+## Бюджеты и отчёты
 
-`/ping` проверяет работу HTTP-процесса. `/ready` вызывает gRPC Health Ledger.
+В JSON суммы передаются в целых копейках. Значение `25000` означает 250,00 ₽. Обе границы периода отчёта включительны.
+
+При повторной записи бюджета той же категории у текущего пользователя обновляется лимит. При добавлении расхода проверяется общая сумма расходов категории за всё время. При превышении лимита API возвращает HTTP 409, расход не сохраняется.
+
+Отчёт показывает расходы за выбранный период. Процент рассчитывается от текущего лимита категории. Если лимит не задан, `budget_limit` и `budget_percent` имеют значение `null`.
+
+Для удаления своей операции отправьте `DELETE /api/transactions/{id}` с JWT. Успешный ответ — HTTP 204 без тела. Для отсутствующей или чужой записи приходит HTTP 404. Удаление обновляет версию кеша отчёта.
+
+## CSV для Excel
+
+`GET /api/transactions/export.csv` и `GET /api/transactions/export.csv?format=excel` отдают UTF-8 с BOM, с разделителем `;` и переводами строк CRLF.
+
+```csv
+Дата;Категория;Описание;Сумма, ₽
+2026-12-02;Еда;Завтрак;45,50
+2026-12-01;Еда;Обед;20,00
+```
+
+Если Excel открыл всё в одной колонке, выберите «Данные → Из текста/CSV», кодировку UTF-8 и разделитель «точка с запятой».
+
+## Технический CSV
+
+`GET /api/transactions/export.csv?format=api` возвращает UTF-8 без BOM. Разделитель — запятая, сумма — в целых копейках.
+
+```csv
+date,category,description,amount_kopecks
+2026-12-02,Еда,Завтрак,4550
+2026-12-01,Еда,Обед,2000
+```
+
+Импорт принимает оба формата. Максимальный размер файла — 1 МиБ. Для старого файла Windows-1251 явно укажите `?encoding=windows-1251`. Ответ содержит `accepted`, `rejected` и `errors`. Индекс ошибки считается с нуля по строкам данных. Заголовок в нумерацию не входит.
+
+Повторный импорт создаёт новые транзакции. Для демонстрации обратной загрузки используйте отдельный учебный аккаунт.
+
+## Локальный Swagger
 
 ```bash
-docker compose logs ledger gateway
-docker compose stop ledger
-curl -i http://localhost:8080/ping
-curl -i http://localhost:8080/ready
-curl -i http://localhost:8080/api/transactions
-docker compose up -d --wait ledger gateway
+python3 scripts/sync-swagger.py
+python3 tools/Finance-Swagger-CSV.zip \
+  --gateway-port "$(docker compose port gateway 8080 | awk -F: 'END{print $NF}')"
 ```
 
-При остановленном Ledger ожидаются соответственно 200, 503 и 500.
-При истечении времени запроса Gateway возвращает 504.
+Откройте [Swagger UI](http://127.0.0.1:8090/docs/). Для защищённых запросов нажмите **Authorize** и вставьте значение `access_token`.
 
-Для проверки 504 на учебной базе откройте отдельный терминал:
+В `POST /api/transactions/import.csv` выберите `application/octet-stream` для загрузки файла или `text/csv` для вставки текста. В `GET /api/transactions/export.csv` выберите `excel`, выполните запрос и нажмите **Download file**. Для скачивания с сохранением BOM используйте тип ответа `application/octet-stream`.
+
+После изменений в `docs/openapi.yaml` снова запустите `scripts/sync-swagger.py` и перезапустите локальный Swagger.
+
+## Google Таблицы
+
+1. Откройте демонстрационную таблицу или сделайте личную копию.
+2. Выберите **Личные финансы → Подготовить листы**.
+3. Откройте **Подключение и вход**. Укажите публичный HTTPS-адрес Gateway без `/ready` и войдите в учебный аккаунт.
+4. Выполните **Проверить Gateway**. Ожидается `HTTP 200 | ready`.
+5. На листе бюджетов задайте лимит. На листе трат заполните дату, категорию, описание и сумму в рублях. Отправьте выбранную строку или включите отправку по флажку.
+6. На листе **Отчёт** выберите даты и нажмите **Обновить отчёт**.
+7. В меню **Личные финансы → Импорт и экспорт CSV** выберите **Траты из API** для выгрузки операций или **Отчёт с листа** для выгрузки аналитики.
+
+Файл отчёта предназначен для просмотра. Для обратной загрузки используйте CSV транзакций. Встроенное меню Google «Файл → Скачать» экспортирует текущий лист по правилам Google.
+
+Для локального Swagger туннель не нужен. Для Google Apps Script нужен публичный HTTPS-адрес, доступный с серверов Google. Подойдёт работающий туннель или развёрнутый Gateway. Для Tailscale Funnel на этом стенде используются команды:
 
 ```bash
-docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+sudo tailscale funnel status
+sudo tailscale funnel --bg --https=443 http://127.0.0.1:8088
 ```
 
-В psql выполните:
+В проекте также предусмотрен профиль Cloudflare:
 
-```sql
-BEGIN;
-LOCK TABLE expenses IN ACCESS EXCLUSIVE MODE;
+```bash
+make public
+docker compose logs --tail=35 tunnel
 ```
 
-Пока соединение открыто, выполните в другом терминале
-`curl -i http://localhost:8080/api/transactions`. После получения 504
-выполните `ROLLBACK;` в psql, чтобы освободить таблицу.
+## Коды ответа
 
-## Управление стендом
+| HTTP | Значение |
+|---|---|
+| 200 | Чтение или результат импорта |
+| 201 | Создан пользователь, сохранён бюджет или расход |
+| 204 | Расход удалён |
+| 400 | Неверные данные или формат файла |
+| 401 | Нет действующего JWT или неверные данные входа |
+| 404 | Запись отсутствует либо принадлежит другому пользователю |
+| 409 | Превышен бюджет или email уже зарегистрирован |
+| 500 | Внутренняя ошибка |
+| 503 | Сервис не готов |
+| 504 | Истёк срок запроса |
 
-- `make logs` — журналы gateway, ledger и db.
-- `make compose-down` — остановка с сохранением тома PostgreSQL.
-- `make migrate-down` — откат одной миграции. Откат миграции таблицы удаляет её данные.
-- `make migrate-up MANAGE_DB=0` — миграция отдельно запущенной базы по DATABASE_URL.
+## Проверки
+
+```bash
+python3 scripts/check-csv.py
+python3 scripts/verify.py --compose
+python3 scripts/check-redis.py
+make verify
+```
+
+`check-csv.py` импортирует четыре операции на 131,00 ₽, проверяет оба формата выгрузки и повторно импортирует файл в другой аккаунт. `verify.py --compose` дополнительно перезапускает Ledger и сверяет записи. Тестовые запуски создают отдельные учебные аккаунты.
+
+`make verify` запускает Go-тесты и интеграционные проверки. Результаты включают `evidence/cover.out` и `evidence/http-checks.txt`.
+
+Для демонстрации Redis повторите запрос отчёта и посмотрите журнал:
+
+```bash
+docker compose logs --no-color --since=2m ledger |
+  grep -E '(report|budgets) cache (miss|hit)'
+```
+
+Коллекция для Postman находится в `postman/Finance.postman_collection.json`. Для проверки удаления предусмотрен `scripts/check-delete.py`.
+
+## Основные команды проекта
+
+| Команда | Действие |
+|---|---|
+| `make init` | Подготовить `.env` |
+| `make proto` | Обновить Go-код после изменения protobuf-контрактов |
+| `make build` | Собрать образы |
+| `make compose-up` | Собрать и запустить стенд |
+| `make test` | Запустить Go-тесты |
+| `make verify` | Выполнить полную проверку |
+| `make logs` | Открыть журналы |
+| `make compose-down` | Остановить стенд с сохранением тома PostgreSQL |

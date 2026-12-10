@@ -7,9 +7,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
+	"strings"
 
 	pb "example.com/finance-services/gateway/ledger/v1"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -33,9 +36,83 @@ func NewHandler(client pb.LedgerServiceClient, logger *log.Logger) http.Handler 
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/api/transactions/import.csv":
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, http.MethodPost)
+			return
+		}
+
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "CSV exceeds limit")
+			return
+		}
+
+		body, err = importCSVBytes(r, body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		result, err := h.client.ImportCSV(r.Context(), &pb.CsvFile{Data: body})
+		if err != nil {
+			h.serviceError(w, err)
+			return
+		}
+
+		writeJSON(w, http.StatusOK, importSummaryResponse(result))
+
+	case "/api/transactions/export.csv":
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, http.MethodGet)
+			return
+		}
+
+		format := r.URL.Query().Get("format")
+		if format == "" {
+			format = "excel"
+		}
+
+		if format != "excel" && format != "api" {
+			writeError(w, http.StatusBadRequest, "format must be api or excel")
+			return
+		}
+
+		ctx := metadata.AppendToOutgoingContext(
+			r.Context(),
+			"finance-csv-format",
+			format,
+		)
+
+		result, err := h.client.ExportCSV(ctx, &emptypb.Empty{})
+		if err != nil {
+			h.serviceError(w, err)
+			return
+		}
+
+		filename := "transactions-excel.csv"
+		if format == "api" {
+			filename = "transactions.csv"
+		}
+
+		w.Header().Add("Vary", "Accept")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+
+		if binaryCSVRequested(r.Header.Get("Accept")) {
+			w.Header().Set("Content-Type", "application/octet-stream")
+		}
+
+		w.Header().Set(
+			"Content-Disposition",
+			`attachment; filename="`+filename+`"`,
+		)
+
+		_, _ = w.Write(result.GetData())
+
 	case "/api/transactions/bulk":
 		if r.Method != http.MethodPost {
-			methodNotAllowed(w, "POST")
+			methodNotAllowed(w, http.MethodPost)
 			return
 		}
 		h.importTransactions(w, r)
@@ -56,17 +133,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.createBudget(w, r)
 		case http.MethodGet:
 			h.listBudgets(w, r)
+		case http.MethodDelete:
+			h.deleteBudget(w, r)
 		default:
-			methodNotAllowed(w, "GET, POST")
+			methodNotAllowed(w, "GET, POST, DELETE")
 		}
 
 	case "/api/reports/summary":
 		if r.Method != http.MethodGet {
-			methodNotAllowed(w, "GET")
+			methodNotAllowed(w, http.MethodGet)
 			return
 		}
 
 		query := r.URL.Query()
+
 		result, err := h.client.GetReportSummary(
 			r.Context(),
 			&pb.ReportSummaryRequest{
@@ -88,8 +168,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		for _, item := range result.Items {
 			out.Items = append(out.Items, ReportItem{
-				Category: item.Category,
-				Amount:   item.Amount,
+				Category:      item.Category,
+				Amount:        item.Amount,
+				BudgetLimit:   item.BudgetLimit,
+				BudgetPercent: item.BudgetPercent,
 			})
 		}
 
@@ -97,7 +179,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case "/ping":
 		if r.Method != http.MethodGet {
-			methodNotAllowed(w, "GET")
+			methodNotAllowed(w, http.MethodGet)
 			return
 		}
 
@@ -105,6 +187,34 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "pong")
 
 	default:
+		const prefix = "/api/transactions/"
+
+		raw, ok := strings.CutPrefix(r.URL.Path, prefix)
+		if ok && raw != "" && strings.Trim(raw, "0123456789") == "" {
+			if r.Method != http.MethodDelete {
+				methodNotAllowed(w, http.MethodDelete)
+				return
+			}
+
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id < 1 {
+				writeError(w, http.StatusBadRequest, "invalid transaction id")
+				return
+			}
+
+			_, err = h.client.DeleteTransaction(
+				r.Context(),
+				&pb.DeleteTransactionRequest{Id: id},
+			)
+			if err != nil {
+				h.serviceError(w, err)
+				return
+			}
+
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
 		writeError(w, http.StatusNotFound, "not found")
 	}
 }
@@ -199,6 +309,15 @@ func (h *handler) serviceError(w http.ResponseWriter, err error) {
 	st := status.Convert(err)
 
 	switch st.Code() {
+	case codes.Unauthenticated:
+		writeError(w, http.StatusUnauthorized, "invalid credentials or token")
+
+	case codes.NotFound:
+		writeError(w, http.StatusNotFound, "transaction not found")
+
+	case codes.AlreadyExists:
+		writeError(w, http.StatusConflict, st.Message())
+
 	case codes.InvalidArgument:
 		writeError(w, http.StatusBadRequest, st.Message())
 
@@ -227,4 +346,25 @@ func writeJSON(w http.ResponseWriter, statusCode int, value any) {
 	w.Header().Set("Content-Type", jsonContentType)
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (h *handler) deleteBudget(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	category := q.Get("category")
+	limit, err := strconv.ParseInt(q.Get("expected_limit"), 10, 64)
+	if err != nil || limit <= 0 || strings.TrimSpace(category) == "" || len(q["category"]) != 1 || len(q["expected_limit"]) != 1 {
+		writeError(w, http.StatusBadRequest, "category and positive expected_limit (kopecks) required")
+		return
+	}
+	_, err = h.client.DeleteBudget(r.Context(), &pb.DeleteBudgetRequest{Category: category, ExpectedLimit: limit})
+	switch status.Code(err) {
+	case codes.OK:
+		w.WriteHeader(http.StatusNoContent)
+	case codes.NotFound:
+		writeError(w, http.StatusNotFound, "budget not found")
+	case codes.Aborted:
+		writeError(w, http.StatusConflict, "budget changed; refresh the current limit")
+	default:
+		h.serviceError(w, err)
+	}
 }

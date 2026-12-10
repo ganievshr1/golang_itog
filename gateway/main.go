@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"time"
 
+	authpb "example.com/finance-services/common/auth/v1"
+	"example.com/finance-services/common/session"
+
 	"example.com/finance-services/gateway/internal/api"
 	pb "example.com/finance-services/gateway/ledger/v1"
 	"google.golang.org/grpc"
@@ -82,7 +85,25 @@ func run() error {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/", newHandler(pb.NewLedgerServiceClient(conn)))
+	tokens, err := session.FromEnv()
+	if err != nil {
+		return err
+	}
+	authAddr := os.Getenv("AUTH_ADDR")
+	if authAddr == "" {
+		authAddr = "localhost:50052"
+	}
+	authConn, err := grpc.NewClient(authAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer authConn.Close()
+	authClient := authpb.NewAuthServiceClient(authConn)
+	financial := newHandler(pb.NewLedgerServiceClient(conn))
+	mux.Handle("/ping", financial)
+	mux.Handle("/auth/register", api.Credentials(authClient, true))
+	mux.Handle("/auth/login", api.Credentials(authClient, false))
+	mux.Handle("/", api.Protected(tokens, financial))
 
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		probe, cancel := context.WithTimeout(r.Context(), time.Second)
@@ -93,6 +114,11 @@ func run() error {
 			return
 		}
 
+		authReady, err := healthpb.NewHealthClient(authConn).Check(probe, &healthpb.HealthCheckRequest{})
+		if err != nil || authReady.Status != healthpb.HealthCheckResponse_SERVING {
+			http.Error(w, "auth unavailable", 503)
+			return
+		}
 		fmt.Fprintln(w, "ready")
 	})
 

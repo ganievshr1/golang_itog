@@ -1,63 +1,85 @@
-name: finance-services
-
+name: finance-final
+x-db-env: &db-env
+  DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?run make init}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable"
+x-jwt: &jwt
+  JWT_SECRET: ${JWT_SECRET:?run make init}
+  JWT_TTL: ${JWT_TTL:-1h}
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make init}
       POSTGRES_DB: ${POSTGRES_DB:-cashapp}
-    ports:
-      - "127.0.0.1:${DB_HOST_PORT:-15432}:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
+    volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 3s
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
       timeout: 3s
-      retries: 20
-
+      retries: 30
   redis:
     image: redis:7-alpine
-    ports:
-      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-
+      test: ["CMD","redis-cli","ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  migrate:
+    build: {context: ., dockerfile: Dockerfile.tools, target: migrations}
+    depends_on: {db: {condition: service_healthy}}
+    environment:
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?run make init}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable"
+    command: ["up"]
+  auth:
+    build: {context: ., dockerfile: auth/Dockerfile}
+    environment:
+      <<: [*db-env,*jwt]
+      AUTH_LISTEN: ":50052"
+    depends_on: {migrate: {condition: service_completed_successfully}}
   ledger:
-    build: ./ledger
+    build: {context: ., dockerfile: ledger/Dockerfile}
     environment:
-      DATABASE_URL: "${LEDGER_DATABASE_URL:-postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable}"
-      REDIS_ADDR: "redis:6379"
-      REDIS_DB: "${REDIS_DB:-0}"
-      LEDGER_PORT: "${LEDGER_PORT:-50051}"
+      <<: [*db-env,*jwt]
+      REDIS_ADDR: redis:6379
+      REDIS_DB: ${REDIS_DB:-0}
+      LEDGER_PORT: "50051"
     depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
   gateway:
-    build: ./gateway
+    build: {context: ., dockerfile: gateway/Dockerfile}
     environment:
-      GATEWAY_PORT: "${GATEWAY_PORT:-8080}"
-      LEDGER_ADDR: "${LEDGER_ADDR:-ledger:${LEDGER_PORT:-50051}}"
-      REQUEST_TIMEOUT: "${REQUEST_TIMEOUT:-2s}"
-    ports:
-      - "${GATEWAY_PORT:-8080}:${GATEWAY_PORT:-8080}"
-    depends_on:
-      db:
-        condition: service_healthy
-      ledger:
-        condition: service_started
+      <<: *jwt
+      GATEWAY_PORT: "8080"
+      LEDGER_ADDR: ledger:50051
+      AUTH_ADDR: auth:50052
+      REQUEST_TIMEOUT: ${REQUEST_TIMEOUT:-3s}
+    ports: ["127.0.0.1:${GATEWAY_HOST_PORT:-8088}:8080"]
+    depends_on: [auth,ledger]
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$$GATEWAY_PORT/ready"]
-      interval: 5s
-      timeout: 3s
-      retries: 12
-
+      test: ["CMD","wget","-qO-","http://127.0.0.1:8080/ready"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    profiles: [public]
+    command: ["tunnel","--no-autoupdate","--url","http://gateway:8080"]
+    depends_on: {gateway: {condition: service_healthy}}
+  tools:
+    profiles: [tools]
+    build: {context: ., dockerfile: Dockerfile.tools, target: tools}
+    working_dir: /src
+    volumes: [".:/src","go_modules:/go/pkg/mod","go_build:/root/.cache/go-build"]
+    environment:
+      TEST_DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?run make init}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable"
+      REDIS_ADDR: redis:6379
+      TEST_REDIS_DB: "15"
 volumes:
   postgres_data:
+  go_modules:
+  go_build:

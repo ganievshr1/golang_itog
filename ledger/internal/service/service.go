@@ -17,6 +17,8 @@ const operationTimeout = 5 * time.Second
 const reportTTL = 30 * time.Second
 
 type Service interface {
+	DeleteBudget(context.Context, domain.Budget) error
+	DeleteTransaction(context.Context, int64) error
 	SetBudget(context.Context, domain.Budget) error
 	ListBudgets(context.Context) ([]domain.Budget, error)
 	AddTransaction(context.Context, domain.Transaction) (domain.Transaction, error)
@@ -38,6 +40,7 @@ func New(
 	e domain.ExpenseRepository,
 	u domain.UnitOfWork,
 	c domain.ReportCache,
+
 ) Service {
 	return &ledgerService{
 		budgets: b, expenses: e, work: u, cache: c,
@@ -181,6 +184,15 @@ func (s *ledgerService) GetReportSummary(
 		return domain.ReportSummary{}, err
 	}
 
+	if versions, ok := s.expenses.(interface {
+		ReportVersion(context.Context) (int64, error)
+	}); ok {
+		version, err := versions.ReportVersion(ctx)
+		if err != nil {
+			return domain.ReportSummary{}, err
+		}
+		ctx = domain.WithReportVersion(ctx, version)
+	}
 	if s.cache != nil {
 		result, hit, err := s.cache.Get(ctx, from, to)
 
@@ -237,4 +249,26 @@ func (s *ledgerService) GetReportSummary(
 	}
 
 	return result, nil
+}
+
+func (s *ledgerService) DeleteTransaction(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return &domain.ValidationError{Err: errors.New("invalid transaction id")}
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return s.work.Within(ctx, nil, func(_ domain.BudgetRepository, e domain.ExpenseRepository) error { return e.Delete(ctx, id) })
+}
+
+// DeleteBudget requires the limit last displayed to the caller. The category
+// lock serializes this comparison and the removal with concurrent upserts.
+func (s *ledgerService) DeleteBudget(ctx context.Context, expected domain.Budget) error {
+	if err := expected.Validate(); err != nil {
+		return &domain.ValidationError{Err: err}
+	}
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	return s.work.Within(ctx, []string{expected.Category}, func(b domain.BudgetRepository, _ domain.ExpenseRepository) error {
+		return b.DeleteBudget(ctx, expected)
+	})
 }

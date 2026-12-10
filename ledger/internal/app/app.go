@@ -78,7 +78,6 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 
 	if err := db.PingContext(startup); err != nil {
 		db.Close()
-
 		return nil, nil, fmt.Errorf(
 			"PostgreSQL недоступен; проверьте DATABASE_URL: %w",
 			err,
@@ -99,7 +98,6 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 	if err := client.Ping(startup).Err(); err != nil {
 		client.Close()
 		db.Close()
-
 		return nil, nil, fmt.Errorf(
 			"Redis недоступен; проверьте REDIS_*: %w",
 			err,
@@ -109,7 +107,7 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 	budgets, expenses, work := pg.New(db)
 
 	svc := service.New(
-		budgets,
+		reportcache.NewBudgetRepository(budgets, expenses, client),
 		expenses,
 		work,
 		reportcache.New(client),
@@ -122,7 +120,6 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 		once.Do(func() {
 			closeErr = errors.Join(client.Close(), db.Close())
 		})
-
 		return closeErr
 	}
 

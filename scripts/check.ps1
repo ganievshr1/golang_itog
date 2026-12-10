@@ -12,7 +12,7 @@ if ($Race) {
 Push-Location $projectRoot
 
 try {
-    foreach ($module in @('ledger', 'gateway')) {
+    foreach ($module in @('common', 'auth', 'ledger', 'gateway')) {
         Push-Location $module
 
         try {
@@ -38,7 +38,7 @@ try {
 
     if ($Integration) {
         if (-not $env:TEST_DATABASE_URL) {
-            throw 'Set TEST_DATABASE_URL first; see ledger/README.md.'
+            throw 'Set TEST_DATABASE_URL first; and REDIS_ADDR for your test databases, or use make verify in WSL.'
         }
 
         Push-Location ledger

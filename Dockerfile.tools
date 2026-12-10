@@ -1,0 +1,13 @@
+FROM golang:1.26-alpine AS tools
+RUN apk add --no-cache build-base make protobuf-dev protoc
+RUN go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12 && \
+    go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+WORKDIR /src
+
+FROM golang:1.26-alpine AS goose-build
+RUN CGO_ENABLED=0 go install -tags='no_clickhouse no_mssql no_mysql no_sqlite3 no_vertica no_ydb' github.com/pressly/goose/v3/cmd/goose@v3.24.1
+FROM alpine:3.23 AS migrations
+COPY --from=goose-build /go/bin/goose /usr/local/bin/goose
+COPY ledger/migrations /migrations
+USER nobody
+ENTRYPOINT ["goose","-dir","/migrations"]

@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body {
+      font: 14px Arial, sans-serif;
+      color: #173b40;
+      padding: 10px;
+    }
+    label {
+      display: block;
+      margin: 12px 0;
+    }
+    input {
+      width: 95%;
+      padding: 7px;
+    }
+    button {
+      padding: 7px;
+      background: #16545a;
+      color: white;
+      border: 0;
+      margin-right: 4px;
+    }
+    output {
+      display: block;
+      margin-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <form id="form">
+    <label>
+      HTTPS-адрес Gateway
+      <input id="url" type="url" required placeholder="https://…">
+    </label>
+
+    <label>
+      Электронная почта в приложении учёта трат
+      <input id="email" type="email" required>
+    </label>
+
+    <label>
+      Пароль в приложении учёта трат
+      <input id="password" type="password" minlength="10"
+             required autocomplete="off">
+    </label>
+
+    <button type="submit" value="login">Войти</button>
+    <button type="submit" value="register">Регистрация</button>
+
+    <output id="message" aria-live="polite"></output>
+  </form>
+
+  <script>
+    google.script.run
+      .withSuccessHandler(function (base) {
+        const input = document.getElementById('url');
+        if (!input.value) {
+          input.value = base;
+        }
+      })
+      .gatewayBaseForForm();
+
+    document.getElementById('form').addEventListener('submit', event => {
+      event.preventDefault();
+
+      const value = id => document.getElementById(id).value;
+      const show = text => {
+        document.getElementById('message').textContent = text;
+      };
+
+      show('Подключение…');
+
+      google.script.run
+        .withSuccessHandler(text => {
+          document.getElementById('password').value = '';
+          show(text);
+        })
+        .withFailureHandler(error => show(error.message))
+        .connectAccount(
+          value('url'),
+          value('email'),
+          value('password'),
+          event.submitter.value === 'register'
+        );
+    });
+  </script>
+</body>
+</html>

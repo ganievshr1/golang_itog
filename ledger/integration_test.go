@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"example.com/finance-services/common/session"
+
 	"example.com/finance-services/ledger"
 	"github.com/redis/go-redis/v9"
 )
@@ -26,7 +28,7 @@ func TestPostgresRedisIntegration(t *testing.T) {
 		t.Fatal("задайте TEST_DATABASE_URL для интеграционного теста")
 	}
 
-	ctx := context.Background()
+	ctx := session.WithOwner(context.Background(), 1)
 
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -97,7 +99,7 @@ func TestPostgresRedisIntegration(t *testing.T) {
 	defer cache.Close()
 
 	files, err := filepath.Glob("migrations/*.sql")
-	if err != nil || len(files) != 2 {
+	if err != nil || len(files) != 3 {
 		t.Fatalf("migrations=%v err=%v", files, err)
 	}
 
@@ -112,6 +114,10 @@ func TestPostgresRedisIntegration(t *testing.T) {
 		if _, err := db.Exec(up); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	if _, err := db.Exec("INSERT INTO finance_users(id,email,password_hash) VALUES(1,'integration@example.test','unused')"); err != nil {
+		t.Fatal(err)
 	}
 
 	if list, err := svc.ListTransactions(ctx); err != nil ||
@@ -204,7 +210,11 @@ func TestPostgresRedisIntegration(t *testing.T) {
 	}
 
 	const from, to = "2099-10-01", "2099-10-31"
-	key := "report:summary:" + from + ":" + to
+	var version int64
+	if err := db.QueryRow("SELECT report_version FROM finance_users WHERE id=1").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("report:v2:1:%d:%s:%s", version, from, to)
 
 	if err := cache.Del(ctx, key).Err(); err != nil {
 		t.Fatal(err)
@@ -233,7 +243,7 @@ func TestPostgresRedisIntegration(t *testing.T) {
 	}
 
 	hit, err := svc.GetReportSummary(ctx, from, to)
-	if err != nil || hit.Total != 1500 {
+	if err != nil || hit.Total != 1600 {
 		t.Fatal("cache hit", err)
 	}
 

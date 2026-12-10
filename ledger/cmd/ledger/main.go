@@ -6,8 +6,14 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
+
+	"example.com/finance-services/common/session"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"example.com/finance-services/ledger"
 	"example.com/finance-services/ledger/internal/grpcserver"
@@ -47,7 +53,24 @@ func run() error {
 		return err
 	}
 
-	server := grpc.NewServer()
+	tokens, err := session.FromEnv()
+	if err != nil {
+		return err
+	}
+	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
+			return next(ctx, req)
+		}
+		headers := metadata.ValueFromIncomingContext(ctx, "authorization")
+		if len(headers) != 1 {
+			return nil, status.Error(codes.Unauthenticated, "bearer token required")
+		}
+		id, err := tokens.Owner(headers[0])
+		if err != nil {
+			return nil, status.Error(codes.Unauthenticated, "invalid token")
+		}
+		return next(session.WithOwner(ctx, id), req)
+	}))
 	pb.RegisterLedgerServiceServer(server, grpcserver.New(svc))
 	healthpb.RegisterHealthServer(server, health.NewServer())
 

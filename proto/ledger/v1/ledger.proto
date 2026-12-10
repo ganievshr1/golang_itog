@@ -48,6 +48,8 @@ message ReportSummaryRequest {
 message ReportItem {
   string category = 1;
   int64 amount = 2;
+  optional int64 budget_limit = 3;
+  optional double budget_percent = 4;
 }
 
 message ReportSummaryResponse {
@@ -73,7 +75,19 @@ message ImportTransactionsResponse {
   repeated ImportError errors = 3;
 }
 
+message CsvFile {
+  bytes data = 1;
+}
+
+message DeleteTransactionRequest { int64 id = 1; }
+
+message DeleteBudgetRequest { string category = 1; int64 expected_limit = 2; }
+
 service LedgerService {
+  rpc DeleteBudget(DeleteBudgetRequest) returns (google.protobuf.Empty);
+  rpc DeleteTransaction(DeleteTransactionRequest) returns (google.protobuf.Empty);
+  rpc ImportCSV(CsvFile) returns (ImportTransactionsResponse);
+  rpc ExportCSV(google.protobuf.Empty) returns (CsvFile);
   rpc AddTransaction(CreateTransactionRequest) returns (Transaction);
   rpc ListTransactions(google.protobuf.Empty) returns (ListTransactionsResponse);
   rpc SetBudget(CreateBudgetRequest) returns (Budget);

@@ -21,6 +21,7 @@ type ImportSummary = domain.ImportSummary
 const DefaultImportWorkers = service.DefaultImportWorkers
 const MaxImportWorkers = service.MaxImportWorkers
 
+var ErrNotFound = domain.ErrNotFound
 var ErrBudgetExceeded = domain.ErrBudgetExceeded
 var ErrInvalidPeriod = domain.ErrInvalidPeriod
 

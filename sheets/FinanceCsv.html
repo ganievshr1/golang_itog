@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><base target="_top">
+<style>
+body{font:14px/1.45 Arial,sans-serif;color:#173c41;margin:16px}
+h3{margin:8px 0}button,select,input{font:inherit;margin:4px 2px;padding:4px}
+a{display:block;color:#05686a;margin:5px 0}#state{white-space:pre-wrap}small{display:block}
+</style></head><body>
+<h3>Скачать CSV для Excel</h3>
+<button id="report">Отчёт с листа</button><button id="expenses">Траты из API</button>
+<a id="link" hidden style="display:none"></a>
+<hr><h3>Импортировать траты в приложение</h3>
+<input id="file" type="file" accept=".csv,text/csv"><br>
+<label>Кодировка <select id="charset"><option value="utf-8">UTF-8</option><option value="windows-1251">Windows-1251</option></select></label>
+<button id="upload">Импортировать</button>
+<small>Только файл транзакций до 1 МиБ. Повторный импорт добавляет записи ещё раз.</small>
+<div role="status" id="state"></div>
+<script>
+const el = id => document.getElementById(id);
+let objectURL;
+function busy(yes, msg) {
+  ['upload','expenses','report'].forEach(id => el(id).disabled = yes);
+  el('state').textContent = msg;
+  if (yes) {
+    el('link').style.display = 'none';
+    if (objectURL) URL.revokeObjectURL(objectURL);
+    objectURL = null;
+  }
+}
+function fail(e) { busy(false, e.message || String(e)); }
+function ready(file) {
+  try {
+    const bytes = Uint8Array.from(atob(file.b64), c => c.charCodeAt(0));
+    objectURL = URL.createObjectURL(new Blob([bytes], {type:'text/csv;charset=utf-8'}));
+    const a=el('link'); a.href=objectURL; a.download=file.name;
+    a.textContent='Скачать ' + file.name; a.hidden=false; a.style.display='block';
+    busy(false, 'Файл готов. Нажмите ссылку для сохранения.');
+  } catch (e) { fail(e); }
+}
+el('report').onclick = () => { busy(true,'Готовлю отчёт…'); google.script.run.withSuccessHandler(ready).withFailureHandler(fail).downloadReportCsv(); };
+el('expenses').onclick = () => { busy(true,'Получаю траты…'); google.script.run.withSuccessHandler(ready).withFailureHandler(fail).downloadExpenseCsv(); };
+el('upload').onclick = () => {
+  const f=el('file').files[0];
+  if (!f || !f.size || f.size>1048576) return fail(Error('Выберите непустой CSV до 1 МиБ.'));
+  busy(true,'Импортирую…');
+  const reader=new FileReader();
+  reader.onerror=() => fail(Error('Не удалось прочитать файл.'));
+  reader.onload=() => google.script.run.withFailureHandler(fail).withSuccessHandler(r => {
+    el('file').value='';
+    const errors=(r.errors || []).map(e => 'Строка данных ' + (e.index+1) + ' — ' + e.error);
+    busy(false,['Принято: ' + r.accepted + '. Отклонено: ' + r.rejected + '.', ...errors].join('\n'));
+  }).uploadExpenseCsv(reader.result.split(',')[1], el('charset').value);
+  reader.readAsDataURL(f);
+};
+</script></body></html>

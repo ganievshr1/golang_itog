@@ -25,8 +25,10 @@ type CreateBudgetRequest struct {
 type BudgetResponse = CreateBudgetRequest
 
 type ReportItem struct {
-	Category string `json:"category"`
-	Amount   int64  `json:"amount"`
+	BudgetLimit   *int64   `json:"budget_limit"`
+	BudgetPercent *float64 `json:"budget_percent"`
+	Category      string   `json:"category"`
+	Amount        int64    `json:"amount"`
 }
 
 type ReportSummary struct {

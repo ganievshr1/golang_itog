@@ -44,7 +44,7 @@ func TestReportsCache(t *testing.T) {
 		t.Fatal(got, hit, err)
 	}
 
-	if ttl := server.TTL(key(report.From, report.To)); ttl != 30*time.Second {
+	if ttl := server.TTL(key(ctx, report.From, report.To)); ttl != 30*time.Second {
 		t.Fatal(ttl)
 	}
 
@@ -54,7 +54,7 @@ func TestReportsCache(t *testing.T) {
 		t.Fatal(hit, err)
 	}
 
-	server.Set(key(report.From, report.To), "broken")
+	server.Set(key(ctx, report.From, report.To), "broken")
 
 	if _, hit, err := c.Get(ctx, report.From, report.To); err == nil || hit {
 		t.Fatal("corrupt cache accepted")

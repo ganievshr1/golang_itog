@@ -1,0 +1,9 @@
+.git
+.env
+.env.*
+**/cover*
+evidence
+**/*.zip
+sheets
+postman
+docs

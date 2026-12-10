@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"example.com/finance-services/common/session"
+
 	"example.com/finance-services/ledger"
 )
 
@@ -22,7 +24,7 @@ func TestBulkPostgresIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Fatal("задайте TEST_DATABASE_URL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(session.WithOwner(context.Background(), 1), 20*time.Second)
 	defer cancel()
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -56,7 +58,7 @@ func TestBulkPostgresIntegration(t *testing.T) {
 	}
 	defer db.Close()
 	files, err := filepath.Glob("migrations/*.sql")
-	if err != nil || len(files) != 2 {
+	if err != nil || len(files) != 3 {
 		t.Fatal("не найдены две миграции", files, err)
 	}
 	for _, file := range files {
@@ -69,6 +71,10 @@ func TestBulkPostgresIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.Exec("INSERT INTO finance_users(id,email,password_hash) VALUES(1,'integration@example.test','unused')"); err != nil {
+		t.Fatal(err)
+	}
+
 	svc, closeFn, err := ledger.New(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -11,6 +11,7 @@ const maxMoney int64 = 99_999_999_999_999
 
 var (
 	ErrBudgetExceeded = errors.New("budget exceeded")
+	ErrBudgetChanged  = errors.New("budget changed; refresh the current limit")
 	ErrNotFound       = errors.New("not found")
 	ErrInvalidPeriod  = errors.New("некорректный период отчёта")
 )

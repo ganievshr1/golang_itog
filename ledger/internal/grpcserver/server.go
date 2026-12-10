@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math"
+	"sort"
 
 	"example.com/finance-services/ledger"
+	"example.com/finance-services/ledger/internal/domain"
 	pb "example.com/finance-services/ledger/ledger/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,6 +37,9 @@ func rpcError(ctx context.Context, err error) error {
 
 	case errors.As(err, &invalid), errors.Is(err, ledger.ErrInvalidPeriod):
 		return status.Error(codes.InvalidArgument, err.Error())
+
+	case errors.Is(err, ledger.ErrNotFound):
+		return status.Error(codes.NotFound, "transaction not found")
 
 	case errors.Is(err, ledger.ErrBudgetExceeded):
 		return status.Error(codes.FailedPrecondition, "budget exceeded")
@@ -146,11 +152,34 @@ func (s *Server) GetReportSummary(
 		Total: report.Total,
 	}
 
+	budgets, err := s.service.ListBudgets(ctx)
+	if err != nil {
+		return nil, rpcError(ctx, err)
+	}
+	sums := make(map[string]int64)
+	limits := make(map[string]int64)
 	for _, item := range report.Items {
-		out.Items = append(out.Items, &pb.ReportItem{
-			Category: item.Category,
-			Amount:   item.Amount,
-		})
+		sums[item.Category] = item.Amount
+	}
+	for _, b := range budgets {
+		limits[b.Category] = int64(b.Limit)
+		if _, exists := sums[b.Category]; !exists {
+			sums[b.Category] = 0
+		}
+	}
+	names := make([]string, 0, len(sums))
+	for k := range sums {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		limit := limits[name] // Missing budget is displayed as 0; never save a zero limit.
+		item := &pb.ReportItem{Category: name, Amount: sums[name], BudgetLimit: &limit}
+		if limit > 0 {
+			percent := math.Round(float64(item.Amount)/float64(limit)*10000) / 100
+			item.BudgetPercent = &percent
+		}
+		out.Items = append(out.Items, item)
 	}
 
 	return out, nil
@@ -184,4 +213,25 @@ func (s *Server) ImportTransactions(
 	}
 
 	return out, nil
+}
+
+func (s *Server) DeleteTransaction(ctx context.Context, req *pb.DeleteTransactionRequest) (*emptypb.Empty, error) {
+	if err := s.service.DeleteTransaction(ctx, req.GetId()); err != nil {
+		return nil, rpcError(ctx, err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
+func (s *Server) DeleteBudget(ctx context.Context, req *pb.DeleteBudgetRequest) (*emptypb.Empty, error) {
+	err := s.service.DeleteBudget(ctx, ledger.Budget{Category: req.GetCategory(), Limit: int(req.GetExpectedLimit())})
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, status.Error(codes.NotFound, "budget not found")
+	}
+	if errors.Is(err, domain.ErrBudgetChanged) {
+		return nil, status.Error(codes.Aborted, err.Error())
+	}
+	if err != nil {
+		return nil, rpcError(ctx, err)
+	}
+	return &emptypb.Empty{}, nil
 }

@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sort"
+
+	"example.com/finance-services/common/session"
 
 	"example.com/finance-services/ledger/internal/domain"
 )
@@ -59,7 +62,7 @@ func (u *UnitOfWork) Within(
 		_, err := tx.ExecContext(
 			ctx,
 			"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-			name,
+			fmt.Sprintf("%d:%s", session.OwnerID(ctx), name),
 		)
 		if err != nil {
 			return err
@@ -70,16 +73,19 @@ func (u *UnitOfWork) Within(
 		return err
 	}
 
+	if _, err := tx.ExecContext(ctx, "UPDATE finance_users SET report_version=report_version+1 WHERE id=$1", session.OwnerID(ctx)); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 func (r *Budgets) Upsert(ctx context.Context, b domain.Budget) error {
 	_, err := r.q.ExecContext(ctx, `
-		INSERT INTO budgets(category, limit_amount)
-		VALUES($1, $2::numeric/100)
-		ON CONFLICT(category) DO UPDATE
+		INSERT INTO budgets(category, limit_amount,user_id)
+		VALUES($1, $2::numeric/100,$3)
+		ON CONFLICT(user_id,category) DO UPDATE
 		SET limit_amount=EXCLUDED.limit_amount`,
-		b.Category, b.Limit,
+		b.Category, b.Limit, session.OwnerID(ctx),
 	)
 	return err
 }
@@ -92,8 +98,8 @@ func (r *Budgets) GetByCategory(
 
 	err := r.q.QueryRowContext(ctx, `
 		SELECT (limit_amount*100)::bigint
-		FROM budgets WHERE category=$1`,
-		category,
+		FROM budgets WHERE category=$1 AND user_id=$2`,
+		category, session.OwnerID(ctx),
 	).Scan(&b.Limit)
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -106,7 +112,7 @@ func (r *Budgets) GetByCategory(
 func (r *Budgets) List(ctx context.Context) ([]domain.Budget, error) {
 	rows, err := r.q.QueryContext(ctx, `
 		SELECT category, (limit_amount*100)::bigint
-		FROM budgets ORDER BY category`)
+		FROM budgets WHERE user_id=$1 ORDER BY category`, session.OwnerID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -130,10 +136,10 @@ func (r *Expenses) Add(
 	item domain.Transaction,
 ) (domain.Transaction, error) {
 	err := r.q.QueryRowContext(ctx, `
-		INSERT INTO expenses(amount, category, description, date)
-		VALUES($1::numeric/100, $2, $3, $4::date)
+		INSERT INTO expenses(amount, category, description, date,user_id)
+		VALUES($1::numeric/100, $2, $3, $4::date,$5)
 		RETURNING id`,
-		item.Amount, item.Category, item.Description, item.Date,
+		item.Amount, item.Category, item.Description, item.Date, session.OwnerID(ctx),
 	).Scan(&item.ID)
 
 	return item, err
@@ -143,7 +149,7 @@ func (r *Expenses) List(ctx context.Context) ([]domain.Transaction, error) {
 	rows, err := r.q.QueryContext(ctx, `
 		SELECT id, (amount*100)::bigint, category,
 		       COALESCE(description, ''), to_char(date, 'YYYY-MM-DD')
-		FROM expenses ORDER BY date DESC, id DESC`)
+		FROM expenses WHERE user_id=$1 ORDER BY date DESC, id DESC`, session.OwnerID(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -173,23 +179,24 @@ func (r *Expenses) SumByCategory(
 
 	err := r.q.QueryRowContext(ctx, `
 		SELECT (COALESCE(SUM(amount), 0)*100)::bigint
-		FROM expenses WHERE category=$1`,
-		category,
+		FROM expenses WHERE category=$1 AND user_id=$2`,
+		category, session.OwnerID(ctx),
 	).Scan(&sum)
 
 	return sum, err
 }
 
+// Categories lists every name still used by either source for this account.
+// The selected dates only restrict SumInPeriod.
 func (r *Expenses) Categories(
-	ctx context.Context,
-	from, to string,
+	ctx context.Context, _, _ string,
 ) ([]string, error) {
 	rows, err := r.q.QueryContext(ctx, `
-		SELECT DISTINCT category FROM expenses
-		WHERE date BETWEEN $1::date AND $2::date
-		ORDER BY category`,
-		from, to,
-	)
+        SELECT category FROM expenses WHERE user_id=$1
+        UNION
+        SELECT category FROM budgets WHERE user_id=$1
+        ORDER BY category`, session.OwnerID(ctx))
+
 	if err != nil {
 		return nil, err
 	}
@@ -217,9 +224,52 @@ func (r *Expenses) SumInPeriod(
 	err := r.q.QueryRowContext(ctx, `
 		SELECT (COALESCE(SUM(amount), 0)*100)::bigint
 		FROM expenses WHERE category=$1
-		AND date BETWEEN $2::date AND $3::date`,
-		category, from, to,
+		AND date BETWEEN $2::date AND $3::date AND user_id=$4`,
+		category, from, to, session.OwnerID(ctx),
 	).Scan(&sum)
 
 	return sum, err
+}
+
+func (r *Expenses) ReportVersion(ctx context.Context) (int64, error) {
+	var version int64
+	err := r.q.QueryRowContext(ctx, "SELECT report_version FROM finance_users WHERE id=$1", session.OwnerID(ctx)).Scan(&version)
+	return version, err
+}
+
+func (r *Expenses) Delete(ctx context.Context, id int64) error {
+	res, err := r.q.ExecContext(ctx, "DELETE FROM expenses WHERE id=$1 AND user_id=$2", id, session.OwnerID(ctx))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
+// DeleteBudget removes only the budget and limit acknowledged by this user.
+// The unit of work holds the category lock until the report version is committed.
+func (b *Budgets) DeleteBudget(ctx context.Context, expected domain.Budget) error {
+	res, err := b.q.ExecContext(ctx, `
+		DELETE FROM budgets WHERE user_id=$1 AND category=$2 AND limit_amount=$3::numeric/100`,
+		session.OwnerID(ctx), expected.Category, expected.Limit)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 1 {
+		return err
+	}
+	if n != 0 {
+		return fmt.Errorf("unexpected number of deleted budgets: %d", n)
+	}
+	if _, err := b.GetByCategory(ctx, expected.Category); err != nil {
+		return err
+	}
+	return domain.ErrBudgetChanged
 }

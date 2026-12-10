@@ -94,6 +94,12 @@ func request(
 			method, path, w.Code, wantStatus, w.Body)
 	}
 
+	if wantStatus == 204 {
+		if w.Body.Len() != 0 {
+			t.Fatal("204 must not contain a body")
+		}
+		return w
+	}
 	if w.Header().Get("Content-Type") != jsonContentType || !json.Valid(w.Body.Bytes()) {
 		t.Fatalf("invalid JSON/header: %s", w.Body)
 	}
@@ -169,7 +175,8 @@ func TestHTTPContracts(t *testing.T) {
 	}
 
 	request(t, h, "GET", "/missing", "", 404)
-	request(t, h, "DELETE", "/api/budgets", "", 405)
+	request(t, h, "PATCH", "/api/budgets", "", 405)
+	request(t, h, "DELETE", "/api/budgets", "", 400)
 	request(t, h, "POST", "/api/reports/summary", "", 405)
 
 	for _, part := range []string{
@@ -267,6 +274,24 @@ func TestBadJSONStopsBeforeRPC(t *testing.T) {
 			"{", `{"unknown":1}`, "{} {}", strings.Repeat(" ", maxBodyBytes+1),
 		} {
 			request(t, h, "POST", path, body, 400)
+		}
+	}
+}
+
+func (s *fakeService) DeleteBudget(_ context.Context, req *pb.DeleteBudgetRequest, _ ...grpc.CallOption) (*emptypb.Empty, error) {
+	s.budget = &pb.Budget{Category: req.GetCategory(), Limit: req.GetExpectedLimit()}
+	return &emptypb.Empty{}, s.err
+}
+func TestBudgetDeleteHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		code codes.Code
+		want int
+	}{{codes.OK, 204}, {codes.NotFound, 404}, {codes.Aborted, 409}, {codes.Internal, 500}} {
+		f := &fakeService{err: status.Error(tc.code, "test")}
+		h := NewHandler(f, nil)
+		request(t, h, "DELETE", "/api/budgets?category=Food&expected_limit=3000", "", tc.want)
+		if f.budget.GetCategory() != "Food" || f.budget.GetLimit() != 3000 {
+			t.Fatal("request did not reach Ledger")
 		}
 	}
 }

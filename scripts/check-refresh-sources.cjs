@@ -1,0 +1,25 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
+const root=path.join(__dirname,'..'),ctx=vm.createContext({console});
+vm.runInContext(fs.readFileSync(path.join(root,'sheets','ReportSources.gs'),'utf8'),ctx);
+let tx=[],bu=[],shown,total,calls,clearCount,previous,paint;
+const remoteTx=[{id:7,date:'2026-12-10',category:'Еда',amount:25000},{id:8,date:'2026-11-30',category:'Архив',amount:1000}];
+const remoteBu=[{category:'Еда',limit:100000},{category:'Проезд',limit:20000}];
+const read=(rows)=>({getLastRow:()=>1+rows.length,getRange:()=>({getValues:()=>rows})});
+const report={getLastRow:()=>10,getMaxRows:()=>100,getRange(a,b,n,w){return {getValues:()=>[['2026-12-01','2026-12-31']],setValue(x){if(a==='B4')total=x;return this;},clearContent(){clearCount++;shown=[];return this;},clearNote(){return this;},setValues:xs=>{shown=JSON.parse(JSON.stringify(xs));},setNumberFormat:()=>{}};}};
+const book={getSheetByName:n=>n==='Отчёт'?report:n==='Траты'?read(tx):read(bu),toast:()=>{}};
+ctx.SpreadsheetApp={getActive:()=>book};const lock={waitLock:()=>{},releaseLock:()=>{}};ctx.LockService={getDocumentLock:()=>lock,getScriptLock:()=>lock};ctx.date_=x=>x;
+ctx.api_=(p,m)=>{assert.equal(m,'get');calls.push(p);return p==='/api/budgets'?remoteBu:remoteTx;};
+function refresh(t,b){tx=t;bu=b;shown=[['Еда',0,1000,0]];clearCount=0;calls=[];ctx.reportRefreshFromTabs_();}
+const food=['2026-12-10','Еда','Обед',250,false,'Готово · ID 7'],old=['2026-11-30','Архив','',10,false,'Готово · ID 8'];
+refresh([],[]);assert.deepEqual(shown,[]);assert.deepEqual(calls,[]);assert.equal(total,0);assert.equal(clearCount,1);
+refresh([], [['Проезд',200,false,'Готово']]);assert.deepEqual(shown,[['Проезд',0,200,0]]);assert.ok(!calls.includes('/api/transactions'));
+refresh([food],[]);assert.deepEqual(shown,[['Еда',250,0,'']]);assert.equal(total,250);
+refresh([['2026-12-10','Другая','',250,false,'Готово · ID 7']],[]);assert.deepEqual(shown,[]);
+refresh([], [['Еда',1000,false,'Готово']]);assert.deepEqual(shown,[['Еда',0,1000,0]]);
+refresh([food],[['Еда',1000,false,'Готово']]);assert.deepEqual(shown,[['Еда',250,1000,.25]]);
+refresh([old],[['Проезд',200,false,'Готово']]);assert.deepEqual(shown,[['Архив',0,0,''],['Проезд',0,200,0]]);
+ctx.daInit_=()=>({});ctx.batchScope_=()=>'-';ctx.daPutCache_=(_h,t,b)=>{previous={tx:t,bu:b}};ctx.daReadCache_=()=>previous;ctx.daPaint_=(_s,_h,d)=>{paint=d};ctx.frEmpty_=()=>{previous=paint={tx:[],bu:[]}};
+refresh([],[]);assert.equal(paint.tx.length+paint.bu.length,0);assert.equal(calls.length,0);
+refresh([food],[]);assert.equal(paint.tx.length,1);assert.equal(paint.bu.length,0);
+console.log('OK · обновление простого и подробного отчёта: пустые вкладки, устаревшие данные API, только траты, только бюджет, оба источника, траты вне периода');

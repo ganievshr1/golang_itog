@@ -1,42 +1,26 @@
-.DEFAULT_GOAL := build
-
-GO ?= go
-GOOSE ?= goose
-PROTOC ?= protoc
-COMPOSE ?= docker compose
-MANAGE_DB ?= 1
-
-PROTO := proto/ledger/v1/ledger.proto
-GW_PROTO := Mledger/v1/ledger.proto=example.com/finance-services/gateway/ledger/v1;ledgerv1
-
-.PHONY: build test migrate-up migrate-down compose-up compose-down logs proto
-
-build:
-	mkdir -p bin
-	$(GO) -C ledger build -o ../bin/ledger ./cmd/ledger
-	$(GO) -C gateway build -o ../bin/gateway .
-
-test:
-	$(GO) -C ledger test ./...
-	$(GO) -C gateway test ./...
-
-migrate-up migrate-down:
-	@if [ "$(MANAGE_DB)" = 1 ]; then $(COMPOSE) up -d --wait db; fi
-	@set -e; if [ -z "$$DATABASE_URL" ] && [ -f .env ]; then . ./.env; fi; \
-	: "$${DATABASE_URL:?Set DATABASE_URL or copy .env.example to .env}"; \
-	$(GOOSE) -dir ./ledger/migrations postgres "$$DATABASE_URL" $(patsubst migrate-%,%,$@)
-
-compose-up: migrate-up
-	$(COMPOSE) up -d --build --wait
-
+.DEFAULT_GOAL := compose-up
+TOOLS = docker compose run --rm --build tools
+.PHONY: init compose-up compose-down logs migrate-up migrate-down test build proto verify public
+init:
+	sh scripts/init-env.sh
+compose-up: init
+	docker compose up -d --build --wait gateway
 compose-down:
-	$(COMPOSE) down
-
+	docker compose --profile public down
 logs:
-	$(COMPOSE) logs -f gateway ledger db
-
-proto:
-	$(PROTOC) -I ./proto --go_out=./ledger --go_opt=paths=source_relative \
-		--go-grpc_out=./ledger --go-grpc_opt=paths=source_relative $(PROTO)
-	$(PROTOC) -I ./proto --go_out=./gateway --go_opt=paths=source_relative --go_opt='$(GW_PROTO)' \
-		--go-grpc_out=./gateway --go-grpc_opt=paths=source_relative --go-grpc_opt='$(GW_PROTO)' $(PROTO)
+	docker compose logs -f gateway auth ledger db
+migrate-up: init
+	docker compose run --rm --build migrate up
+migrate-down:
+	docker compose run --rm migrate down
+test: compose-up
+	$(TOOLS) sh scripts/test.sh
+build: init
+	docker compose build auth ledger gateway
+proto: init
+	$(TOOLS) sh scripts/proto.sh
+verify: test
+	python3 scripts/verify.py --compose
+public: compose-up
+	docker compose --profile public up -d tunnel
+	docker compose logs --tail=35 tunnel
