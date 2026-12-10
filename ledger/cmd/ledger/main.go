@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,7 +17,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"example.com/finance-services/ledger"
+	"example.com/finance-services/ledger/internal/app"
+	"example.com/finance-services/ledger/internal/cache"
 	"example.com/finance-services/ledger/internal/grpcserver"
 	pb "example.com/finance-services/ledger/ledger/v1"
 	"google.golang.org/grpc"
@@ -37,7 +40,8 @@ func run() error {
 	)
 	defer stop()
 
-	svc, closeFn, err := ledger.New(ctx)
+	metrics := &cache.Metrics{}
+	svc, closeFn, err := app.NewWithMetrics(ctx, metrics)
 	if err != nil {
 		return err
 	}
@@ -53,10 +57,23 @@ func run() error {
 		return err
 	}
 
+	defer listener.Close()
 	tokens, err := session.FromEnv()
 	if err != nil {
 		return err
 	}
+	addr := os.Getenv("LEDGER_METRICS_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:9091"
+	}
+	ml, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	httpServer := &http.Server{Handler: metrics, ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 30 * time.Second}
+	defer httpServer.Close()
+	metricsDone := make(chan error, 1)
+	go func() { metricsDone <- httpServer.Serve(ml) }()
 	server := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
 		if strings.HasPrefix(info.FullMethod, "/grpc.health.v1.Health/") {
 			return next(ctx, req)
@@ -82,6 +99,13 @@ func run() error {
 	log.Printf("Ledger: gRPC listening on :%s", port)
 
 	select {
+	case err := <-metricsDone:
+		server.Stop()
+		<-done
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	case err := <-done:
 		return err
 

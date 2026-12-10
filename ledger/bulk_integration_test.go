@@ -107,6 +107,31 @@ func TestBulkPostgresIntegration(t *testing.T) {
 		}
 	}
 	assertRows()
+	version := func() int64 {
+		var n int64
+		if err := db.QueryRowContext(ctx, "SELECT report_version FROM finance_users WHERE id=1").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if v := version(); v != 2 {
+		t.Fatalf("one budget and one bulk commit: want version 2, got %d", v)
+	}
+	rejected, err := svc.ImportTransactions(ctx, items, 4)
+	if err != nil || rejected.Accepted != 0 || rejected.Rejected != 100 || version() != 2 {
+		t.Fatal(rejected, err, version())
+	}
+
+	// A storage failure after one successful INSERT rolls back rows and version.
+	if _, err := db.ExecContext(ctx, "ALTER TABLE expenses ADD CONSTRAINT demo_reject CHECK (description <> 'force-storage-failure')"); err != nil {
+		t.Fatal(err)
+	}
+	probe := []ledger.Transaction{{Category: "unlimited", Date: "2099-11-20", Amount: 10}, {Category: "unlimited", Date: "2099-11-20", Amount: 10, Description: "force-storage-failure"}}
+	failed, err := svc.ImportTransactions(ctx, probe, 2)
+	if err == nil || failed.Accepted != 0 || version() != 2 {
+		t.Fatal(failed, err)
+	}
+	assertRows()
 
 	// Блокировка делает таймаут воспроизводимым даже на быстрой БД.
 	lock, err := db.BeginTx(ctx, nil)
@@ -121,7 +146,7 @@ func TestBulkPostgresIntegration(t *testing.T) {
 	defer stop()
 	partial, err := svc.ImportTransactions(short, items, 4)
 	if !errors.Is(err, context.DeadlineExceeded) || partial.Accepted != 0 ||
-		partial.Rejected < 1 || partial.Rejected > 4 {
+		version() != 2 {
 		t.Fatalf("partial=%+v err=%v", partial, err)
 	}
 	if err := lock.Rollback(); err != nil {

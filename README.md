@@ -21,7 +21,7 @@
 
 ## Локальный запуск
 
-Требуются Docker Desktop с интеграцией WSL, Docker Compose v2 с поддержкой `--wait`, GNU Make и Python 3. Команды выполняются из корня проекта.
+Требуются Docker Desktop с интеграцией WSL, Docker Compose v2.20.2 или новее, GNU Make и Python 3. Команды выполняются из корня проекта.
 
 Для нового стенда подготовьте `.env`:
 
@@ -166,8 +166,7 @@ date,category,description,amount_kopecks
 ## Локальный Swagger
 
 ```bash
-python3 scripts/sync-swagger.py
-python3 tools/Finance-Swagger-CSV.zip \
+python3 tools/swagger \
   --gateway-port "$(docker compose port gateway 8080 | awk -F: 'END{print $NF}')"
 ```
 
@@ -175,7 +174,7 @@ python3 tools/Finance-Swagger-CSV.zip \
 
 В `POST /api/transactions/import.csv` выберите `application/octet-stream` для загрузки файла или `text/csv` для вставки текста. В `GET /api/transactions/export.csv` выберите `excel`, выполните запрос и нажмите **Download file**. Для скачивания с сохранением BOM используйте тип ответа `application/octet-stream`.
 
-После изменений в `docs/openapi.yaml` снова запустите `scripts/sync-swagger.py` и перезапустите локальный Swagger.
+После изменения `docs/openapi.yaml` перезапустите локальный Swagger.
 
 ## Google Таблицы
 
@@ -231,12 +230,17 @@ make verify
 
 `make verify` запускает Go-тесты и интеграционные проверки. Результаты включают `evidence/cover.out` и `evidence/http-checks.txt`.
 
-Для демонстрации Redis повторите запрос отчёта и посмотрите журнал:
+### Отказ Redis и метрики
+
+Redis ускоряет чтение. Если он не запустился или перестал отвечать, Ledger продолжает работать с PostgreSQL. После ошибки общей для отчётов и бюджетов цепи обращений к Redis даётся пауза. После паузы пробует обратиться только один запрос. Обычные попадания и промахи видны на локальном порту Ledger.
 
 ```bash
-docker compose logs --no-color --since=2m ledger |
-  grep -E '(report|budgets) cache (miss|hit)'
+curl -fsS "http://$(docker compose port ledger 9091)/metrics"
+make test-redis-faults
+bash scripts/demo-redis-wsl.sh --step
 ```
+
+[Метрики, режимы кеширования и сценарий демонстрации](docs/REDIS.md). Для Testcontainers нужен Docker и Go на машине запуска. В bulk-импорте worker pool проверяет строки, а принятые расходы и одна новая версия пользователя фиксируются вместе. При отказе БД или отмене до коммита пакет откатывается.
 
 Коллекция для Postman находится в `postman/Finance.postman_collection.json`. Для проверки удаления предусмотрен `scripts/check-delete.py`.
 

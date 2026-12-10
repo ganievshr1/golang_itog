@@ -12,3 +12,6 @@ cover
 .vscode/
 .DS_Store
 evidence/
+__pycache__/
+*.py[cod]
+*.zip

@@ -24,3 +24,9 @@ verify: test
 public: compose-up
 	docker compose --profile public up -d tunnel
 	docker compose logs --tail=35 tunnel
+.PHONY: test-redis-faults demo-redis
+test-redis-faults:
+	@docker info >/dev/null 2>&1 || { echo "Для Testcontainers запустите Docker и включите интеграцию WSL." >&2; exit 1; }
+	go -C ledger/tests/resilience test -race -v -count=1 -timeout 6m -run '^TestContainersRedisLifecycle$$' .
+demo-redis:
+	bash scripts/demo-redis-wsl.sh --step

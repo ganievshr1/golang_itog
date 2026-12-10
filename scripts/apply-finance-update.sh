@@ -26,7 +26,7 @@ for p in range(8090,8190):
 else:raise SystemExit('Нет свободного порта для Swagger в диапазоне 8090–8189')
 PY
 )
-nohup python3 tools/Finance-Swagger-CSV.zip --port "$swagger" --gateway-port "$port" >"$backup/swagger.log" 2>&1 < /dev/null &
+nohup python3 tools/swagger --port "$swagger" --gateway-port "$port" >"$backup/swagger.log" 2>&1 < /dev/null &
 pid=$!
 for i in {1..30}; do curl --noproxy '*' -fsS "http://127.0.0.1:$swagger/openapi.yaml" 2>/dev/null | grep -F '/api/transactions/{id}' >/dev/null && break; sleep .2; done
 if kill -0 "$pid" 2>/dev/null; then echo "Swagger с удалением: http://127.0.0.1:$swagger/docs/";else cat "$backup/swagger.log";fi

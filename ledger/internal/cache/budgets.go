@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"time"
 
 	"example.com/finance-services/common/session"
@@ -24,7 +23,7 @@ type versionReader interface {
 type BudgetRepository struct {
 	domain.BudgetRepository
 	versions versionReader
-	client   *redis.Client
+	runtime  *Runtime
 }
 
 func NewBudgetRepository(
@@ -35,8 +34,12 @@ func NewBudgetRepository(
 	return &BudgetRepository{
 		BudgetRepository: budgets,
 		versions:         versions,
-		client:           client,
+		runtime:          NewRuntime(client, &Metrics{}, DefaultTimeout, DefaultCooldown, false),
 	}
+}
+
+func (rt *Runtime) Budgets(b domain.BudgetRepository, v versionReader) *BudgetRepository {
+	return &BudgetRepository{b, v, rt}
 }
 
 func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
@@ -49,22 +52,22 @@ func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
 	// После изменения бюджета следующий запрос обращается к новому ключу.
 	key := fmt.Sprintf("budgets:all:%d:%d", session.OwnerID(ctx), version)
 
-	data, err := r.client.Get(ctx, key).Bytes()
+	data, err := r.runtime.get(ctx, budgetGet, key)
+	fill := err == nil || errors.Is(err, redis.Nil)
 	if err == nil {
 		var budgets []domain.Budget
-		if err := json.Unmarshal(data, &budgets); err == nil && budgets != nil {
-			log.Printf("budgets cache hit: %s", key)
+		if json.Unmarshal(data, &budgets) == nil && budgets != nil {
+			r.runtime.lookup(budgetGet, true)
 			return budgets, nil
 		}
-	} else if !errors.Is(err, redis.Nil) {
-		log.Printf("budgets cache read: %v", err)
+		r.runtime.metrics.ops[budgetGet].errors.Add(1)
+	} else if errors.Is(err, redis.Nil) {
+		r.runtime.lookup(budgetGet, false)
 	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
-	log.Printf("budgets cache miss: %s", key)
 
 	budgets, err := r.BudgetRepository.List(ctx)
 	if err != nil {
@@ -74,13 +77,10 @@ func (r *BudgetRepository) List(ctx context.Context) ([]domain.Budget, error) {
 		budgets = []domain.Budget{}
 	}
 
-	encoded, err := json.Marshal(budgets)
-	if err == nil {
-		err = r.client.Set(ctx, key, encoded, budgetListTTL).Err()
+	if fill {
+		if encoded, err := json.Marshal(budgets); err == nil {
+			_ = r.runtime.set(ctx, budgetSet, key, encoded, budgetListTTL)
+		}
 	}
-	if err != nil {
-		log.Printf("budgets cache write: %v", err)
-	}
-
-	return budgets, ctx.Err()
+	return budgets, nil
 }

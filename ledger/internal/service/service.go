@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+
 	"math"
 	"time"
 
@@ -193,22 +193,19 @@ func (s *ledgerService) GetReportSummary(
 		}
 		ctx = domain.WithReportVersion(ctx, version)
 	}
-	if s.cache != nil {
+	fill := s.cache != nil
+	if fill {
 		result, hit, err := s.cache.Get(ctx, from, to)
 
 		if cause := ctx.Err(); cause != nil {
 			return domain.ReportSummary{}, cause
 		}
 		if err == nil && hit {
-			log.Printf("report cache hit: %s:%s", from, to)
+
 			return result, nil
 		}
-		if err != nil {
-			log.Printf("report cache read: %v", err)
-		}
+		fill = err == nil
 	}
-
-	log.Printf("report cache miss: %s:%s", from, to)
 
 	items, err := calculate(ctx, s.expenses, from, to)
 	if cause := ctx.Err(); cause != nil {
@@ -238,10 +235,8 @@ func (s *ledgerService) GetReportSummary(
 		result.Total += item.Amount
 	}
 
-	if s.cache != nil {
-		if err := s.cache.Set(ctx, result, reportTTL); err != nil {
-			log.Printf("report cache write: %v", err)
-		}
+	if fill {
+		_ = s.cache.Set(ctx, result, reportTTL)
 	}
 
 	if err := ctx.Err(); err != nil {

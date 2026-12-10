@@ -14,6 +14,7 @@ import (
 	"time"
 
 	reportcache "example.com/finance-services/ledger/internal/cache"
+	"example.com/finance-services/ledger/internal/domain"
 	"example.com/finance-services/ledger/internal/repository/pg"
 	"example.com/finance-services/ledger/internal/service"
 
@@ -54,6 +55,26 @@ func databaseDSN() string {
 }
 
 func New(ctx context.Context) (service.Service, func() error, error) {
+	return NewWithMetrics(ctx, &reportcache.Metrics{})
+}
+
+func NewWithMetrics(ctx context.Context, metrics *reportcache.Metrics) (service.Service, func() error, error) {
+	timeout, err := time.ParseDuration(envOr("REDIS_TIMEOUT", "250ms"))
+	if err != nil || timeout <= 0 {
+		return nil, nil, errors.New("invalid REDIS_TIMEOUT")
+	}
+	cooldown, err := time.ParseDuration(envOr("REDIS_BREAKER_COOLDOWN", "2s"))
+	if err != nil || cooldown <= 0 {
+		return nil, nil, errors.New("invalid REDIS_BREAKER_COOLDOWN")
+	}
+	mode := envOr("BUDGET_VERSION_MODE", "postgres")
+	if mode != "postgres" && mode != "single" {
+		return nil, nil, errors.New("invalid BUDGET_VERSION_MODE")
+	}
+	trace, err := strconv.ParseBool(envOr("REDIS_TRACE", "false"))
+	if err != nil {
+		return nil, nil, err
+	}
 	redisDB, err := strconv.Atoi(envOr("REDIS_DB", "0"))
 	if err != nil || redisDB < 0 {
 		return nil, nil, errors.New(
@@ -88,31 +109,34 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 		Addr:                  envOr("REDIS_ADDR", "localhost:6379"),
 		DB:                    redisDB,
 		Password:              os.Getenv("REDIS_PASSWORD"),
-		DialTimeout:           2 * time.Second,
-		ReadTimeout:           time.Second,
-		WriteTimeout:          time.Second,
+		DialTimeout:           timeout,
+		ReadTimeout:           timeout,
+		WriteTimeout:          timeout,
+		PoolTimeout:           timeout,
 		MaxRetries:            -1,
 		ContextTimeoutEnabled: true,
 	})
 
-	if err := client.Ping(startup).Err(); err != nil {
-		client.Close()
-		db.Close()
-		return nil, nil, fmt.Errorf(
-			"Redis недоступен; проверьте REDIS_*: %w",
-			err,
-		)
+	rt := reportcache.NewRuntime(client, metrics, timeout, cooldown, trace)
+	if err := rt.Ping(ctx); err != nil {
+		if ctx.Err() != nil {
+			client.Close()
+			db.Close()
+			return nil, nil, ctx.Err()
+		}
+		log.Printf("Ledger: Redis unavailable at startup; using PostgreSQL: %v", err)
+	} else {
+		log.Print("Ledger: подключение к Redis установлено")
 	}
-
 	budgets, expenses, work := pg.New(db)
-
-	svc := service.New(
-		reportcache.NewBudgetRepository(budgets, expenses, client),
-		expenses,
-		work,
-		reportcache.New(client),
-	)
-
+	cached := rt.Budgets(budgets, expenses)
+	var uow domain.UnitOfWork = work
+	if mode == "single" {
+		versions := reportcache.NewLocalVersions(expenses)
+		cached = rt.Budgets(budgets, versions)
+		uow = versions.Track(work)
+	}
+	svc := service.New(cached, expenses, uow, rt.Reports())
 	var once sync.Once
 	var closeErr error
 
@@ -124,7 +148,6 @@ func New(ctx context.Context) (service.Service, func() error, error) {
 	}
 
 	log.Print("Ledger: подключение к PostgreSQL установлено")
-	log.Print("Ledger: подключение к Redis установлено")
 
 	return svc, closeFn, nil
 }

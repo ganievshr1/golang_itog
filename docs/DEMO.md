@@ -29,8 +29,7 @@
 
    ```bash
    port=$(docker compose port gateway 8080 | awk -F: 'END {print $NF}')
-   python3 scripts/sync-swagger.py
-   python3 tools/Finance-Swagger-CSV.zip --gateway-port "$port"
+   python3 tools/swagger --gateway-port "$port"
    ```
 
    В Windows откройте [локальный Swagger UI](http://127.0.0.1:8090/docs/). По умолчанию порт шлюза — 8088, порт интерфейса Swagger — 8090. У каждой операции нажимайте **Try it out → Execute** и показывайте **Server response**.
@@ -114,56 +113,9 @@ tail -n 10 evidence/http-checks.txt
 | 9. Google Таблицы | Новая покупка получает ID, отчёт обновляется, тот же ID возвращает Swagger |
 | 10. CSV или bulk | Импорт с одной принятой и одной отклонённой строкой и индексом ошибки. Bulk можно оставить для вопросов |
 
-## Ролик 2. Redis в Ledger, 3–4 минуты
+## Ролик 2. Проверка Redis в WSL
 
-Для этой записи достаточно WSL и редактора с исходниками. Swagger и Google Таблицы здесь не обязательны. Существующий скрипт обращается к Gateway по HTTP, поэтому проверяет поведение с точки зрения клиента.
-
-| Время | Баллы по критерию | Что сделать и что сказать |
-|---|---:|---|
-| 0:00–0:35 | 1 | Покажите контейнер `redis:7-alpine`, ответ `PONG`, адрес Redis и номер DB из окружения Ledger. В логе старта покажите «подключение к Redis установлено». |
-| 0:35–1:15 | 4 | Откройте `ledger/internal/app/app.go`, затем `ledger/internal/cache/redis.go` и `ledger/internal/service/service.go`. Покажите клиент `go-redis/v9`, сборку ключа, чтение JSON и запись с TTL 30 секунд. «Ключ учитывает пользователя, версию данных и обе границы периода». |
-| 1:15–2:25 | 4 | В одном терминале выведите свежие логи, в другом запустите `check-redis.py`. Покажите результат 250 ₽ при двух чтениях и строки `report cache miss`, затем `report cache hit` за одинаковый период. На первом запросе выполняется расчёт, на втором используется сохранённый результат. Версия данных при чтении может проверяться в PostgreSQL. |
-| 2:25–3:30 | 1 | В том же прогоне покажите `budgets cache miss` и `budgets cache hit`. Для A первый лимит составляет 1000 ₽, после изменения сразу видны 1250 ₽. У B список пуст. В `ledger/internal/cache/budgets.go` покажите TTL 20 секунд. Закончите живыми ключами и оставшимся TTL. |
-
-### Терминал 1. Подключение и лог Ledger
-
-```bash
-docker compose ps redis ledger
-docker compose exec -T redis redis-cli PING
-docker compose exec -T ledger printenv REDIS_ADDR REDIS_DB
-docker compose logs --no-color ledger | grep -F 'подключение к Redis установлено' | tail -1
-docker compose logs --no-color --tail=0 -f ledger | grep --line-buffered -E '(report|budgets) cache (miss|hit)'
-```
-
-Оставьте последнюю команду работать. Завершите её через Ctrl+C после записи. Это остановит просмотр журнала, контейнеры продолжат работу. Если разрешение записи небольшое, сначала покажите строки отчёта, затем бюджета.
-
-### Терминал 2. Запросы и фактический TTL
-
-Вставьте блок целиком. Так ключи не успеют истечь, пока вы копируете следующую команду. Пример рассчитан на стандартный Compose из проекта с Redis без пароля во внутренней сети.
-
-```bash
-base="http://$(docker compose port gateway 8080)"
-db=$(docker compose exec -T ledger printenv REDIS_DB | tr -d '\r')
-python3 scripts/check-redis.py --base "$base" && {
-  for mask in 'report:*' 'budgets:all:*'; do
-    docker compose exec -T redis redis-cli -n "$db" --scan --pattern "$mask" |
-    while IFS= read -r key; do
-      key=${key%$'\r'}
-      ttl=$(docker compose exec -T redis redis-cli -n "$db" TTL "$key" </dev/null)
-      printf '%s  TTL=%s с\n' "$key" "$ttl"
-    done
-  done
-}
-```
-
-Скрипт регистрирует два новых учебных аккаунта. Он проверяет равенство ответов, изоляцию пользователей и обновление бюджета. Источник ответа подтверждает лог Ledger. Сразу после записи TTL отчёта обычно близок к 30 секундам, бюджета — к 20. Меньшее положительное число нормально. `-2` означает, что Redis уже удалил ключ, `-1` — что у ключа нет срока действия. Если опоздали, повторите блок целиком. Базу Redis очищать не нужно.
-
-| Что находится в кеше | Вид ключа | Исходный TTL |
-|---|---|---:|
-| Результат расчёта расходов за период | `report:<user_id>:<version>:<from>:<to>` | 30 с |
-| Список бюджетов | `budgets:all:<user_id>:<version>` | 20 с |
-
-Завершить можно так. «После изменения бюджета версия данных пользователя увеличилась. Ledger сразу прочитал лимит 1250 рублей по новой версии. Прежний ключ исчезнет по своему TTL».
+Запустите `bash scripts/demo-redis-wsl.sh --step` из корня проекта. Скрипт создаёт отдельную базу с учебными данными и перед каждым новым этапом ждёт Enter. [Тайминг, команды и ожидаемые результаты](REDIS.md#видеодемонстрация-в-wsl). Обычные попадания и промахи видны на /metrics. Журнал на каждый запрос можно отдельно включить через REDIS_TRACE=true.
 
 ### Что приложить к сдаче
 
@@ -175,7 +127,7 @@ python3 scripts/check-redis.py --base "$base" && {
 ```bash
 git remote -v
 git status --short
-git ls-tree -r --name-only HEAD -- README.md .env.example docker-compose.yml docs sheets scripts/check-redis.py tools/Finance-Swagger-CSV.zip
+git ls-tree -r --name-only HEAD -- README.md .env.example docker-compose.yml docs sheets scripts/check-redis.py tools/swagger
 git ls-files -- .env
 ```
 

@@ -94,4 +94,4 @@ check(
     "Изменение у A сохранило пустой список B",
 )
 
-print("Откройте логи Ledger: report cache miss/hit и budgets cache miss/hit.")
+print("Откройте /metrics Ledger и проверьте ledger_cache_lookups_total для report и budgets.")

@@ -7,3 +7,5 @@ evidence
 sheets
 postman
 docs
+tools/swagger
+**/__pycache__

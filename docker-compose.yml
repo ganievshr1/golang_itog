@@ -19,8 +19,18 @@ services:
       retries: 30
   redis:
     image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -ec
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --requirepass "$$REDIS_PASSWORD"; else exec redis-server; fi'
     healthcheck:
-      test: ["CMD","redis-cli","ping"]
+      test:
+        - CMD-SHELL
+        - >-
+          if [ -n "$$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$$REDIS_PASSWORD"; fi;
+          redis-cli --raw ping | grep -qx PONG
       interval: 2s
       timeout: 2s
       retries: 30
@@ -41,12 +51,19 @@ services:
     build: {context: ., dockerfile: ledger/Dockerfile}
     environment:
       <<: [*db-env,*jwt]
-      REDIS_ADDR: redis:6379
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
       REDIS_DB: ${REDIS_DB:-0}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_TIMEOUT: ${REDIS_TIMEOUT:-250ms}
+      REDIS_BREAKER_COOLDOWN: ${REDIS_BREAKER_COOLDOWN:-2s}
+      REDIS_TRACE: ${REDIS_TRACE:-false}
+      BUDGET_VERSION_MODE: ${BUDGET_VERSION_MODE:-single}
+      LEDGER_METRICS_ADDR: ":9091"
       LEDGER_PORT: "50051"
+    ports: ["127.0.0.1:${LEDGER_METRICS_PORT:-9091}:9091"]
     depends_on:
       migrate: {condition: service_completed_successfully}
-      redis: {condition: service_healthy}
+      redis: {condition: service_started, required: false}
   gateway:
     build: {context: ., dockerfile: gateway/Dockerfile}
     environment:
@@ -78,6 +95,7 @@ services:
     environment:
       TEST_DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?run make init}@db:5432/${POSTGRES_DB:-cashapp}?sslmode=disable"
       REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       TEST_REDIS_DB: "15"
 volumes:
   postgres_data:

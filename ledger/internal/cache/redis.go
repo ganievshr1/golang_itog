@@ -14,12 +14,14 @@ import (
 )
 
 type Reports struct {
-	client *redis.Client
+	runtime *Runtime
 }
 
 func New(client *redis.Client) *Reports {
-	return &Reports{client}
+	return &Reports{NewRuntime(client, &Metrics{}, DefaultTimeout, DefaultCooldown, false)}
 }
+
+func (r *Runtime) Reports() *Reports { return &Reports{r} }
 
 var _ domain.ReportCache = (*Reports)(nil)
 
@@ -31,9 +33,10 @@ func (c *Reports) Get(
 	ctx context.Context,
 	from, to string,
 ) (domain.ReportSummary, bool, error) {
-	data, err := c.client.Get(ctx, key(ctx, from, to)).Bytes()
+	data, err := c.runtime.get(ctx, reportGet, key(ctx, from, to))
 
 	if errors.Is(err, redis.Nil) {
+		c.runtime.lookup(reportGet, false)
 		return domain.ReportSummary{}, false, nil
 	}
 
@@ -44,15 +47,18 @@ func (c *Reports) Get(
 	var result domain.ReportSummary
 
 	if err := json.Unmarshal(data, &result); err != nil {
+		c.runtime.metrics.ops[reportGet].errors.Add(1)
 		return result, false, err
 	}
 
 	if result.From != from || result.To != to || result.Items == nil {
+		c.runtime.metrics.ops[reportGet].errors.Add(1)
 		return domain.ReportSummary{}, false, errors.New(
 			"некорректное содержимое кэша",
 		)
 	}
 
+	c.runtime.lookup(reportGet, true)
 	return result, true, nil
 }
 
@@ -66,10 +72,5 @@ func (c *Reports) Set(
 		return err
 	}
 
-	return c.client.Set(
-		ctx,
-		key(ctx, result.From, result.To),
-		data,
-		ttl,
-	).Err()
+	return c.runtime.set(ctx, reportSet, key(ctx, result.From, result.To), data, ttl)
 }

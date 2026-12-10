@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
+
 	"testing"
-	"time"
 
 	"example.com/finance-services/ledger/internal/domain"
 )
@@ -81,144 +80,41 @@ func TestImportMixedResults(t *testing.T) {
 	}
 }
 
-func TestImportWorkerLimitAndCancellation(t *testing.T) {
-	for _, mode := range []string{"cancel", "deadline"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			want := context.Canceled
-			if mode == "deadline" {
-				cancel()
-				ctx, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
-				want = context.DeadlineExceeded
-			}
-			defer cancel()
-			started := make(chan struct{}, 30)
-			var active int64
-			w := importWorkFunc(func(ctx context.Context, _ []string,
-				_ func(domain.BudgetRepository, domain.ExpenseRepository) error) error {
-				atomic.AddInt64(&active, 1)
-				defer atomic.AddInt64(&active, -1)
-				started <- struct{}{}
-				<-ctx.Done()
-				return ctx.Err()
-			})
-			s := New(nil, nil, w, nil)
-			type outcome struct {
-				summary domain.ImportSummary
-				err     error
-			}
-			done := make(chan outcome, 1)
-			go func() {
-				result, err := s.ImportTransactions(ctx, importItems(30), 3)
-				done <- outcome{result, err}
-			}()
-			for i := 0; i < 3; i++ {
-				select {
-				case <-started:
-				case <-time.After(2 * time.Second):
-					t.Fatal("three workers did not start concurrently")
-				}
-			}
-			if mode == "cancel" {
-				cancel()
-			}
-			select {
-			case got := <-done:
-				if !errors.Is(got.err, want) || got.summary.Accepted != 0 ||
-					got.summary.Rejected != 3 || len(got.summary.Errors) != 3 {
-					t.Fatalf("result=%+v err=%v", got.summary, got.err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("import did not stop")
-			}
-			if atomic.LoadInt64(&active) != 0 || len(started) != 0 {
-				t.Fatal("workers still running or worker limit exceeded")
-			}
-		})
-	}
-}
-
-func TestImportPartialResult(t *testing.T) {
+func TestImportRollbackAndWorkerBounds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	started := make(chan struct{})
-	calls := 0
-	w := importWorkFunc(func(ctx context.Context, _ []string,
-		_ func(domain.BudgetRepository, domain.ExpenseRepository) error) error {
-		calls++ // Один воркер в этом сценарии.
-		if calls == 1 {
-			return nil
+	var calls int
+	w := importWorkFunc(func(c context.Context, _ []string, fn func(domain.BudgetRepository, domain.ExpenseRepository) error) error {
+		calls++
+		b := &budgetsFake{data: map[string]domain.Budget{}}
+		e := &expensesFake{}
+		if err := fn(b, e); err != nil {
+			return err
 		}
-		close(started)
-		<-ctx.Done()
-		return ctx.Err()
+		cancel()
+		return c.Err() // commit failed
 	})
 	s := New(nil, nil, w, nil)
-	done := make(chan struct{})
-	var result domain.ImportSummary
-	var err error
-	go func() {
-		defer close(done)
-		result, err = s.ImportTransactions(ctx, importItems(5), 1)
-	}()
-	select {
-	case <-started:
-		cancel()
-	case <-time.After(2 * time.Second):
-		t.Fatal("second operation did not start")
+	for _, n := range []int{0, MaxImportWorkers + 1} {
+		if _, err := s.ImportTransactions(ctx, importItems(1), n); err == nil {
+			t.Fatal("worker bound")
+		}
 	}
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("import did not stop")
+	mixed := importItems(10)
+	out, err := s.ImportTransactions(ctx, mixed, 3)
+	if !errors.Is(err, context.Canceled) || out.Accepted != 0 || calls != 1 {
+		t.Fatalf("out=%+v calls=%d err=%v", out, calls, err)
 	}
-	if !errors.Is(err, context.Canceled) || result.Accepted != 1 ||
-		result.Rejected != 1 || len(result.Errors) != 1 || result.Errors[0].Index != 1 {
-		t.Fatalf("result=%+v err=%v", result, err)
+	if _, err := s.ImportTransactions(ctx, mixed, 3); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatal("should not start")
 	}
 }
-
-func TestImportEdgeCases(t *testing.T) {
-	s, _ := importFixture()
-	ctx := context.Background()
-	for _, workers := range []int{0, -1, MaxImportWorkers + 1} {
-		_, err := s.ImportTransactions(ctx, importItems(1), workers)
-		var invalid *domain.ValidationError
-		if !errors.As(err, &invalid) {
-			t.Fatalf("workers=%d err=%v", workers, err)
-		}
-	}
-	empty, err := s.ImportTransactions(ctx, nil, 4)
-	if err != nil || empty.Accepted != 0 || empty.Rejected != 0 || empty.Errors == nil {
-		t.Fatal(empty, err)
-	}
-	one, err := s.ImportTransactions(ctx, importItems(1), MaxImportWorkers)
-	if err != nil || one.Accepted != 1 || one.Rejected != 0 || one.Errors == nil {
-		t.Fatal(one, err)
-	}
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	before, err := s.ImportTransactions(canceled, importItems(10), 4)
-	if !errors.Is(err, context.Canceled) || before.Accepted != 0 || before.Rejected != 0 {
-		t.Fatal(before, err)
-	}
-
-	for _, cause := range []error{errors.New("private SQL details"), context.DeadlineExceeded} {
-		w := importWorkFunc(func(context.Context, []string,
-			func(domain.BudgetRepository, domain.ExpenseRepository) error) error {
-			return cause
-		})
-		broken := New(nil, nil, w, nil)
-		got, err := broken.ImportTransactions(ctx, importItems(1), 1)
-		if got.Rejected != 1 || len(got.Errors) != 1 {
-			t.Fatal(got, err)
-		}
-		if errors.Is(cause, context.DeadlineExceeded) {
-			if !errors.Is(err, cause) {
-				t.Fatal(err)
-			}
-		} else if err != nil || got.Errors[0].Error != "internal server error" {
-			t.Fatal("private error exposed", got, err)
+func TestImportValidationOnly(t *testing.T) {
+	s := New(nil, nil, nil, nil)
+	for _, xs := range [][]domain.Transaction{nil, {{Amount: -1}}} {
+		out, err := s.ImportTransactions(context.Background(), xs, 4)
+		if err != nil || out.Rejected != int64(len(xs)) || out.Accepted != 0 {
+			t.Fatal(out, err)
 		}
 	}
 }

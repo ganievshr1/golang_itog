@@ -47,8 +47,6 @@ func calculate(
 
 		if err := ctx.Err(); err != nil {
 			log.Printf("report: heartbeat stopped; ctx.Done: %v", err)
-		} else {
-			log.Print("report: heartbeat stopped")
 		}
 	}()
 
